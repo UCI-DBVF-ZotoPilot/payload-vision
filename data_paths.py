@@ -1,14 +1,15 @@
-"""Where the evaluation data lives. sim2real is being reorganised (REFACTOR_PLAN.md: renders -> work/,
-intrinsics -> assets/camera/calibration/), so look in the old and new places; env vars override."""
+"""Where the test data lives: renders and camera intrinsics produced by the sim2real digital twin.
+sim2real is found at $SIM2REAL_ROOT, else as the sibling folder ../sim2real; the env vars below
+override single paths. Tests that need data skip when it is absent."""
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
-SIM2REAL = Path(__file__).resolve().parent.parent
+SIM2REAL = Path(os.environ.get("SIM2REAL_ROOT") or Path(__file__).resolve().parent.parent / "sim2real")
 
-_RENDERS = ("scene/renders", "work/renders", "work/scene/renders", "work")
-_INTRINSICS = ("assets/camera/calibration/combined/intrinsics.json", "calibration/results/combined/intrinsics.json")
+_RENDERS = ("work/renders", "scene/renders")
+_INTRINSICS = ("assets/camera/calibration/combined/intrinsics.json",)
 
 
 def _first(env: str, candidates: tuple[str, ...], probe: str = "") -> Path | None:

@@ -6,8 +6,13 @@ It is a clean port of the research scripts `scene/evaluate_payload.py` (detector
 `scene/decode_id2.py` (ID decoder), plus an ROI tracker. It does **not** estimate range or pose: it
 returns the image geometry those need.
 
-Results on the digital-twin renders: [`out/eval_report.md`](out/eval_report.md) (regenerate with
-`run_eval.py`). Overlays for every pose are in `out/overlays/`, and a contact sheet is in `out/sheet.png`.
+This repo is the flight-side package only. Its evaluation on the digital-twin renders is a study, and
+lives in the sibling repo `../tracking_tests`:
+- `detector_eval/run_eval.py` writes `detector_eval/out/eval_report.md`, with overlays and a contact
+  sheet.
+- The frame-following tests are there too.
+
+The digital twin itself is `../sim2real`.
 
 ## Quick start
 
@@ -26,14 +31,16 @@ det = trk.update(frame)                                      # full frame until 
 ```
 
 ```powershell
-..\.venv\Scripts\python.exe run_eval.py          # report -> out\eval_report.md (~3 min)
-..\.venv\Scripts\python.exe -m pytest tests -q   # unit tests
+<venv>\Scripts\python.exe -m pip install -e .      # e.g. the shared venv ..\sim2real\.venv
+<venv>\Scripts\python.exe -m pytest tests -q        # unit tests
 ```
 
-Dependencies: `opencv-python` and `numpy` only (`pytest` for the tests). The eval finds the renders in
-`work/renders` or `scene/renders` (or `PAYLOAD_RENDERS`), and the intrinsics in
-`assets/camera/calibration/combined/` or `calibration/results/combined/` (or `PAYLOAD_INTRINSICS`);
-see `data_paths.py`.
+Dependencies: `opencv-python` and `numpy` only (`pytest` for the tests).
+
+The unit tests read a few frames and the camera intrinsics produced by sim2real:
+- sim2real is found at `$SIM2REAL_ROOT`, else as the sibling folder `../sim2real`;
+- `PAYLOAD_RENDERS` and `PAYLOAD_INTRINSICS` override single paths (see `data_paths.py`);
+- tests whose data is missing are skipped.
 
 ## I/O contract
 
@@ -96,7 +103,7 @@ accept rule `margin >= 2` (the research script gave the ceilings but no accept r
 starts its unwrap from the group mean, as the research one does: starting from the median lowered the
 worst correct-ID margin from 4.6 to 2.9.
 
-## Results (digital twin, from `out/eval_report.md`)
+## Results (digital twin, from `../tracking_tests/detector_eval/out/eval_report.md`)
 - **IDs:** 55/55 correct on payload_id_A5/A7/A9 (2-10 m, up to ~17° off nadir). The worst
   correct-ID margin is 4.6x the no-code ceiling.
 - **Null set (plain rings, payload_grass):** 66/66 detected, and all 66 rejected as "no code" (0 false
