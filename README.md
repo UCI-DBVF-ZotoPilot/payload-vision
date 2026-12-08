@@ -1,0 +1,167 @@
+# payload_vision: DBVF payload identification (OpenCV, Python)
+
+Finds the DBVF payload's concentric white-ring marker in a downward camera frame (Arducam B0332, OV9281
+mono, 1280x800) and decodes which payload it is: k = 5, 7 or 9 white sectors on the rim (layout A).
+It is a clean port of the research scripts `scene/evaluate_payload.py` (detector) and
+`scene/decode_id2.py` (ID decoder), plus an ROI tracker. It does **not** estimate range or pose: it
+returns the image geometry those need.
+
+Results on the digital-twin renders: [`out/eval_report.md`](out/eval_report.md) (regenerate with
+`run_eval.py`). Overlays for every pose are in `out/overlays/`, and a contact sheet is in `out/sheet.png`.
+
+## Quick start
+
+```python
+import cv2
+from payload_vision import detect, decode_id, Tracker, CameraModel
+
+frame = cv2.imread("3_mjpeg.png", cv2.IMREAD_GRAYSCALE)      # 8-bit mono (BGR is converted)
+det = detect(frame)                                          # Detection | None
+if det and det.confident:
+    idr = decode_id(frame, det)                              # IdResult
+    print(det.centre, idr.k if idr.accepted else "no code")
+
+trk = Tracker()                                              # per video frame:
+det = trk.update(frame)                                      # full frame until acquired, then ROI
+```
+
+```powershell
+..\.venv\Scripts\python.exe run_eval.py          # report -> out\eval_report.md (~3 min)
+..\.venv\Scripts\python.exe -m pytest tests -q   # unit tests
+```
+
+Dependencies: `opencv-python` and `numpy` only (`pytest` for the tests). The eval finds the renders in
+`work/renders` or `scene/renders` (or `PAYLOAD_RENDERS`), and the intrinsics in
+`assets/camera/calibration/combined/` or `calibration/results/combined/` (or `PAYLOAD_INTRINSICS`);
+see `data_paths.py`.
+
+## I/O contract
+
+### Inputs
+| input | type | notes |
+|---|---|---|
+| `frame` | `np.ndarray` uint8, HxW (or HxWx3 BGR) | the camera frame as delivered (MJPEG-decoded); no absolute DN thresholds are used, so AE, gain and gamma may vary |
+| `camera` (optional) | `CameraModel(K, dist)` | OpenCV pinhole + distortion for this resolution. `CameraModel.from_json(intrinsics.json)`. Adds undistorted outputs; detection itself runs on raw pixels |
+| `roi` (optional) | `(x, y, w, h)` px | restrict the search (a hint from the tracker, the EKF or the previous frame) |
+| `downscale` (optional) | int | integer downscale of the searched image (for big rings at low altitude) |
+
+### Outputs: `detect(...) -> Detection | None`
+| field | meaning |
+|---|---|
+| `centre` | marker centre, raw (distorted) px: median of the group's ellipse centres (`centre_method="mean"` reproduces the research script) |
+| `ellipses` | the concentric group, largest first: `Ellipse(cx, cy, a, b, angle_deg, polarity, strength)`. `a`/`b` are semi-axes in px; `angle_deg` is the major axis (OpenCV convention); `polarity` +1 = bright blob boundary, -1 = dark |
+| `confident` | passed the confidence gate. **Use only confident detections**: `detect` always returns its best group when it finds one, including in payload-free grass, where that group is noise |
+| `strength`, `n_sizes` | total edge strength (contour gradient / frame median gradient) and the number of distinct ring sizes |
+| `centre_undistorted`, `ellipses_undistorted` | with `camera`: the group's contours refit in undistorted pixel coordinates (same K) |
+| `marker` | `"dbvf_concentric_rings_v1"`: which marker design produced it |
+| `roi` | the window searched, or `None` for the full frame |
+
+`None` means no concentric group at all.
+
+### Outputs: `decode_id(frame, det) -> IdResult`
+| field | meaning |
+|---|---|
+| `accepted`, `k` | `k` in {5, 7, 9} when accepted, else `None` ("no code": a plain-ring payload, or unreadable) |
+| `best_k`, `score`, `scores` | best candidate and the per-k scores (coherent angular-FFT power x peak sharpness) |
+| `margin` | `score / ceiling[best_k]`, where the ceilings are the highest no-code scores on the 66 plain-ring renders (k5 0.80, k7 1.07, k9 0.63). Accepted when `margin >= 2` |
+| `band_rho`, `centre` | where the code band was found (fraction of the reference ellipse) and the refined unwrap centre |
+
+### `Tracker`
+`Tracker.update(frame)` runs a full-frame `detect` until it gets a **confident** detection. After that
+it searches a square ROI of half-size 1.6 x a_max + the threshold window around the last centre. The
+ROI is downscaled by `floor(a_max / 20 px)`, so the largest ring is about 20 px. A ROI hit is accepted
+if it lies within 0.5 x a_max + 2 px of the last centre; on a miss the next call is full-frame.
+`last_mode` reports `"full"`, `"roi"` or `"none"`.
+
+ID decoding costs ~11 ms. It is not per-frame work: decode on acquisition and then every N frames, or
+vote across frames (see below).
+
+### What range / pose needs (left to you)
+- **Bearing:** `centre_undistorted` (or undistort `centre` yourself) plus K.
+- **Range from ring size:** needs a known physical radius per ellipse, and **the package does not
+  label which physical ring each ellipse is**. The group mixes the inner and outer edges of the two
+  white bands (5.5-7.5 and 9.5-12.5 cm), the rim code band (13-14.8 cm), and at low altitude the hole
+  and floor ring. The rings sit at different heights on the cone. The "largest consistent" ellipse
+  (`reference_ellipse(det)`) is **not** a fixed ring either: measured at nadir it is ≈ 14.1 cm
+  (plan-radius equivalent) at 5-10 m, but 12.5 cm at 2 m and 9.7-13.3 cm at 3 m. Labelling the rings
+  by their size ratios is listed under next steps.
+- **Yaw:** the ID sectors carry a phase (the FFT angle at k, from the same unwrap). It is not exposed
+  yet. It would come from `decode_id` with no extra image work.
+
+## Configuration
+Every threshold is a named field of a frozen dataclass in `payload_vision/config.py` (`DetectorConfig`,
+`DecoderConfig`, `TrackerConfig`), with its provenance in comments. The defaults reproduce the
+research scripts, except for three additions: the confidence gate, the median centre, and the ID
+accept rule `margin >= 2` (the research script gave the ceilings but no accept rule). The decoder
+starts its unwrap from the group mean, as the research one does: starting from the median lowered the
+worst correct-ID margin from 4.6 to 2.9.
+
+## Results (digital twin, from `out/eval_report.md`)
+- **IDs:** 55/55 correct on payload_id_A5/A7/A9 (2-10 m, up to ~17° off nadir). The worst
+  correct-ID margin is 4.6x the no-code ceiling.
+- **Null set (plain rings, payload_grass):** 66/66 detected, and all 66 rejected as "no code" (0 false
+  IDs). The highest null margin is 1.00 (by construction: these renders set the ceilings).
+- **Centre error vs truth:** median 0.4-0.7 px, max 2.04 px over all found poses (median centre). The
+  research mean centre gives max 3.18 px.
+- **Camera extremes:** 77/78 detected and 76/78 IDs correct, excluding the 6 expected AE-240 failures.
+  The misses are A5 at 10 m with gain x10 + AE 050 (not detected) and A7 at 10 m with AE 220 (detected,
+  ID rejected at margin 1.86).
+- **Drone shadow:** 8/8 detected with the correct ID. The two known misses (shadow on the payload at
+  7/10 m) give non-confident wrong-spot groups, so they are not reported as targets.
+- **False positives:** 0/222 confident detections on payload-free grass crops; 0 confident wrong-spot
+  detections; 0 wrong IDs in total.
+- **Port fidelity:** with `centre_method="mean"` the detector reproduces `payload_eval.json` exactly
+  (0 px difference on 214 poses), and the decoder reproduces `decode_id2` scores to ~1e-6.
+- **Timing** (Python, one core of this laptop, `cv2.setNumThreads(1)`):
+  - Full frame: ~125-160 ms.
+  - ROI tracker: 1.0-2.3 ms/frame from 2 to 10 m, i.e. 430-1000 FPS. On a drifting 300-frame sequence
+    it stayed in ROI mode on every frame, with p95 centre error ≤ 1.0 px.
+  - ID decode: ~11 ms.
+
+## Porting to the Jetson (C++ / CUDA)
+Where the time goes (Python, one laptop core, full frame ~125-160 ms):
+- Box filters, Sobel, threshold: ~15 ms. They map directly onto `cv::cuda::boxFilter` / `cv::cuda::Sobel`
+  (or NPP) or NEON C++. Cheap either way.
+- `findContours`: ~2 x 23 ms over ~13 k contours per polarity. It has no CUDA version, so it stays on
+  the CPU. In C++ it is the same OpenCV call, so it costs the same.
+- Per-contour gating + `fitEllipse` over ~4 k contours: ~90 ms, mostly Python call overhead and
+  fitEllipse itself. In C++ the loop is ~5-10x cheaper. The exact area pre-gate is already applied
+  before fitting.
+- Grouping is O(n²) over a few hundred ellipses, vectorised: ~3 ms.
+- ID decoder: one `remap` (25 centre offsets x 66 x 256) + FFT: ~11 ms. Port with `cv::remap` +
+  `cv::dft`. Run it at a low rate.
+
+The ROI tracker is what makes the frame rate: 1.0-2.3 ms/frame in Python on this laptop. The earlier
+LED study estimated the Orin Nano at 4-6x slower per core. That would be ~5-15 ms in Python and likely
+2-4 ms in C++, so C++ on the CPU should hold 100 FPS without CUDA. The full-frame acquisition (~140 ms
+here, maybe 0.6-1 s on the Orin in Python) is the part worth porting first. Options: C++ (findContours
+plus fitting dominate), running it in a background thread while the ROI tracker runs, or acquiring at
+a downscale when the expected ring size allows.
+
+## Next steps worth trying (with the evidence so far)
+1. **Ring labelling for range** (needed by the localisation work). Match the group's ellipse sizes to the
+   known edge radii and heights on the cone, using size ratios, which are scale-free. Evidence: the
+   reference ellipse drifts between physical rings with height (see above).
+2. **Sub-pixel edges.** Contours come from integer threshold boundaries. At 9-10 m the group has only 3
+   ellipses and the median error is ~1 px (≈1 cm). Refitting each ring on gradient-maximum points along
+   the contour normals should bring that to a few tenths of a pixel. Most valuable at altitude.
+3. **Temporal voting for the ID.** Per-frame IDs are already 100% on nominal frames. Summing margins
+   over a few frames (or k-of-n acceptance) would recover the one rejected extreme (A7 10 m AE 220,
+   margin 1.91) and adds protection against a single bad frame.
+4. **Confidence gate on real footage.** The gate was set on 222 payload-free grass crops and the
+   expected-failure frames. No confident false positive and no confident wrong spot was seen, but the
+   margin to the noise is thin under high gain: real targets at gain x30 at 10 m have strength 5.9-7.1,
+   against 5.8 for the strongest noise group with 3 sizes. Re-tune on empty-field flights. An ID
+   accepted with a high margin (≥ 5) could also confirm a weak detection: the two non-confident real
+   detections decode at margins 6.2 and 8.2, while the wrong-spot ones reach at most 3.8.
+5. **Undistort-before-fit: not worth it for the centre.** Refitting the group in undistorted px gives
+   the same error as the raw fit (median 0.38 px both; max 2.13 vs 2.04 px). The
+   lens distortion is mild (k1 0.04) and the marker is small. It matters only for the ellipse *axes*
+   used for range near the image edge, so do it when labelling the rings.
+6. **Learned model: not now.** The classical pipeline detects every pose and decodes every ID in the
+   twin, and it is explainable and cheap. The risk is the sim-to-real gap (real MJPEG artefacts, motion
+   blur, specular paint, grass under real sun). Collect and label real frames first. If the classical
+   pipeline fails there, a small CNN used only as a **ROI proposer** in front of the same ellipse fit +
+   decoder keeps the geometry exact.
+7. **Shadow on the payload at 7-10 m** (known misses): the drone's shadow drops the ring contrast to a
+   CNR of ~1.3. Local-contrast normalisation (CLAHE) before the threshold is a cheap test.

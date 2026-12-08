@@ -1,0 +1,55 @@
+"""Result types. All pixel coordinates are in the full input frame (x right, y down, pixel centres at
+integers, as OpenCV)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+MARKER_NAME = "dbvf_concentric_rings_v1"
+
+
+@dataclass(frozen=True)
+class Ellipse:
+    cx: float
+    cy: float
+    a: float                    # semi-major axis, px
+    b: float                    # semi-minor axis, px
+    angle_deg: float            # major-axis angle from +x towards +y (OpenCV convention)
+    polarity: int               # +1: brighter-than-surroundings blob boundary, -1: darker
+    strength: float             # mean Sobel magnitude on the contour / frame median gradient
+
+    @property
+    def axis_ratio(self) -> float:
+        return self.b / self.a
+
+    def as_cv(self) -> tuple[tuple[float, float], tuple[float, float], float]:
+        """RotatedRect form for cv2.ellipse / cv2.ellipse2Poly."""
+        return (self.cx, self.cy), (2 * self.a, 2 * self.b), self.angle_deg
+
+
+@dataclass(frozen=True)
+class Detection:
+    centre: tuple[float, float]          # median (or mean, see config) of the group's ellipse centres, raw px
+    ellipses: tuple[Ellipse, ...]        # the concentric group, largest first
+    strength: float                      # total edge strength of the group
+    n_sizes: int                         # distinct ring sizes in the group
+    confident: bool                      # passed the confidence gate (DetectorConfig.confident_*)
+    centre_undistorted: tuple[float, float] | None = None   # set when a CameraModel was given
+    ellipses_undistorted: tuple[Ellipse, ...] | None = None # group refit on undistorted contour points
+    marker: str = MARKER_NAME
+    roi: tuple[int, int, int, int] | None = None            # (x, y, w, h) searched; None = full frame
+
+    @property
+    def largest(self) -> Ellipse:
+        return self.ellipses[0]
+
+
+@dataclass(frozen=True)
+class IdResult:
+    k: int | None                        # accepted payload ID (sector count), or None
+    best_k: int                          # best-scoring candidate regardless of acceptance
+    score: float
+    margin: float                        # score / no-code ceiling for best_k; >= accept_margin -> accepted
+    accepted: bool
+    scores: dict[int, float] = field(default_factory=dict)
+    band_rho: float = 0.0                # band centre, fraction of the reference ellipse
+    centre: tuple[float, float] = (0.0, 0.0)  # refined unwrap centre (px)

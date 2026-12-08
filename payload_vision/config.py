@@ -1,0 +1,71 @@
+"""Tunable parameters. Defaults reproduce the research scripts (scene/evaluate_payload.py, decode_id2.py)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class DetectorConfig:
+    # Adaptive threshold: pixel vs the mean of its window, with a margin of `sd_margin` x the window's std.
+    # Both polarities are thresholded, so only local contrast matters (no absolute DN anywhere).
+    window_px: int = 41
+    sd_margin: float = 0.5
+    # Contour -> ellipse acceptance.
+    min_contour_points: int = 10
+    min_semi_major_px: float = 3.0
+    max_semi_major_px: float = 150.0
+    min_axis_ratio: float = 0.6            # b / a
+    max_area_mismatch: float = 0.25        # |contour area - ellipse area| / ellipse area
+    # Grouping: centres agree within abs + rel x the larger semi-major axis (cone parallax and the
+    # payload's side wall shift the outer ring's centre off the inner rings' centre).
+    group_tol_abs_px: float = 2.0
+    group_tol_rel: float = 0.15
+    min_distinct_sizes: int = 2            # a group needs >= this many ring sizes (rounded semi-major, px)
+    # Centre = "median" or "mean" of the group's ellipse centres. The research script used the mean; the
+    # median is robust to the floor ring / outer rim parallax off nadir (max error 2.0 vs 3.2 px over the
+    # ID + null sets, see README).
+    centre_method: str = "median"
+    # Confidence gate (not in the research script, which always returned its best group). A detection is
+    # `confident` when its total strength >= confident_strength, or it has >= confident_min_sizes ring sizes
+    # and strength >= confident_strength_multi. Measured (vision/run_eval.py data): payload-free grass
+    # crops reach (3 sizes, 5.8) and (2 sizes, 4.9); wrong-spot groups on the expected failures (2, <= 8.6);
+    # real payloads at nominal exposure >= 22, high-gain noise frames at 10 m (3, 5.9-7.1).
+    confident_strength: float = 12.0
+    confident_min_sizes: int = 3
+    confident_strength_multi: float = 6.0
+    # Reported edge strength is normalised by the frame's median gradient, estimated on a subsampled
+    # grid (ranking is unaffected: it is one scale factor per frame).
+    gradient_median_stride: int = 4
+
+
+@dataclass(frozen=True)
+class DecoderConfig:
+    ks: tuple[int, ...] = (5, 7, 9)        # payload IDs = number of white rim sectors (layout A)
+    n_angles: int = 256
+    n_radii: int = 66
+    rho_min: float = 0.30                  # unwrap radii, as fractions of the reference ellipse
+    rho_max: float = 1.60
+    window_rows: tuple[int, ...] = (4, 8, 12)
+    window_step: int = 2
+    centre_grid: int = 2                   # refine the unwrap centre on (2n+1)^2 offsets ...
+    centre_step_min_px: float = 0.5        # ... of max(this, a_ref / centre_step_div) px
+    centre_step_div: float = 50.0
+    peak_ratio_cap: float = 20.0           # peak(k) = min(coh_k / mean(coh_k-1, coh_k+1) / cap, 1)
+    # Reference ellipse = largest group ellipse within 2 px + 3% of a of the median centre and with
+    # axis ratio >= 95% of the median (rejects payload+shadow blobs the loose group tolerance admits).
+    ref_centre_tol_abs_px: float = 2.0
+    ref_centre_tol_rel: float = 0.03
+    ref_axis_ratio_frac: float = 0.95
+    # No-code score ceilings measured on the 66 plain-ring renders (payload_grass); true codes score
+    # >= 5x these. Accept when score / ceiling >= accept_margin.
+    null_ceiling: dict[int, float] = field(default_factory=lambda: {5: 0.80, 7: 1.07, 9: 0.63})
+    accept_margin: float = 2.0
+
+
+@dataclass(frozen=True)
+class TrackerConfig:
+    roi_scale: float = 1.6                 # ROI half-size = roi_scale x largest ring semi-major + window
+    roi_min_half_px: int = 48
+    max_jump_frac: float = 0.5             # reject a ROI hit further than this x a_max from the last centre
+    target_semi_major_px: float = 20.0     # downscale the ROI so the largest ring is about this big
+    max_lost_frames: int = 0               # ROI misses tolerated before the next frame is full-frame

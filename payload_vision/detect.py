@@ -1,0 +1,167 @@
+"""Prior-free concentric-ring detector (port of scene/evaluate_payload.py, detector part only).
+
+1. Adaptive threshold, both polarities: pixel vs its window mean +/- sd_margin x window std.
+2. Contours -> cv2.fitEllipse; keep closed, ellipse-shaped ones (size, axis ratio, area agreement).
+3. Group ellipses with agreeing centres; best group = (most distinct ring sizes, largest total edge
+   strength). Centre = median (default) or mean (research script) of the group's ellipse centres.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from .camera import CameraModel
+from .config import DetectorConfig
+from .types import Detection, Ellipse
+
+Roi = tuple[int, int, int, int]  # x, y, w, h
+
+
+@dataclass
+class _Candidate:
+    ellipse: Ellipse
+    contour: np.ndarray          # Nx2 int32 points in the processed (cropped, scaled) image
+
+
+def _as_gray_u8(frame: np.ndarray) -> np.ndarray:
+    if frame.ndim == 3:
+        frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    if frame.dtype != np.uint8:
+        raise TypeError(f"expected an 8-bit frame, got {frame.dtype}")
+    return frame
+
+
+def find_ellipses(img: np.ndarray, cfg: DetectorConfig = DetectorConfig()) -> list[_Candidate]:
+    """All ellipse-shaped closed contours of the locally thresholded image (both polarities)."""
+    g = img.astype(np.float32)
+    win = (cfg.window_px, cfg.window_px)
+    mu = cv2.blur(g, win)
+    var = cv2.subtract(cv2.sqrBoxFilter(g, -1, win), cv2.multiply(mu, mu))
+    margin = cv2.sqrt(cv2.max(var, 0.0)) * cfg.sd_margin
+    diff = cv2.subtract(g, mu)
+    gx = cv2.Sobel(g, cv2.CV_32F, 1, 0)
+    gy = cv2.Sobel(g, cv2.CV_32F, 0, 1)
+    grad = cv2.magnitude(gx, gy)
+    s = cfg.gradient_median_stride
+    gscale = float(np.median(grad[::s, ::s])) + 1e-3
+
+    out: list[_Candidate] = []
+    min_area_px = np.pi * cfg.min_semi_major_px ** 2 * cfg.min_axis_ratio * (1 - cfg.max_area_mismatch)
+    for pol in (1, -1):
+        bw = ((diff > margin) if pol > 0 else (diff < -margin)).astype(np.uint8)
+        contours, _ = cv2.findContours(bw, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+        for c in contours:
+            if len(c) < cfg.min_contour_points:
+                continue
+            # cheap pre-gates before fitEllipse: bounding box must allow a semi-major in range
+            _, _, w, h = cv2.boundingRect(c)
+            if max(w, h) < 2 * cfg.min_semi_major_px - 2 or min(w, h) > 2 * cfg.max_semi_major_px + 2:
+                continue
+            area = cv2.contourArea(c)
+            if area < min_area_px:
+                continue
+            (cx, cy), (A, B), ang = cv2.fitEllipse(c)
+            a, b = max(A, B) / 2, min(A, B) / 2
+            if not (cfg.min_semi_major_px <= a <= cfg.max_semi_major_px) or b / a < cfg.min_axis_ratio:
+                continue
+            ell_area = np.pi * a * b
+            if abs(area - ell_area) > cfg.max_area_mismatch * ell_area:
+                continue
+            pts = c[:, 0, :]
+            strength = float(grad[pts[:, 1], pts[:, 0]].mean() / gscale)
+            out.append(_Candidate(Ellipse(cx, cy, a, b, ang if A >= B else ang + 90.0, pol, strength), pts))
+    return out
+
+
+def best_group(cands: list[_Candidate], cfg: DetectorConfig = DetectorConfig()) -> list[_Candidate] | None:
+    """The concentric group with the most distinct ring sizes, then the largest total edge strength."""
+    if len(cands) < cfg.min_distinct_sizes:
+        return None
+    cx = np.array([c.ellipse.cx for c in cands])
+    cy = np.array([c.ellipse.cy for c in cands])
+    a = np.array([c.ellipse.a for c in cands])
+    st = np.array([c.ellipse.strength for c in cands])
+    size = np.round(a)
+    d = np.hypot(cx[:, None] - cx[None], cy[:, None] - cy[None])
+    member = d < cfg.group_tol_abs_px + cfg.group_tol_rel * np.maximum(a[:, None], a[None])
+    best_key, best_i = None, -1
+    for i in range(len(cands)):
+        m = member[i]
+        n_sizes = len(np.unique(size[m]))
+        if n_sizes < cfg.min_distinct_sizes:
+            continue
+        key = (n_sizes, float(st[m].sum()))
+        if best_key is None or key > best_key:
+            best_key, best_i = key, i
+    if best_i < 0:
+        return None
+    return [cands[j] for j in np.flatnonzero(member[best_i])]
+
+
+def _map_back(e: Ellipse, x0: float, y0: float, scale: int) -> Ellipse:
+    """Processed-image ellipse -> full-frame coordinates (crop offset, integer INTER_AREA downscale)."""
+    if scale == 1:
+        return Ellipse(e.cx + x0, e.cy + y0, e.a, e.b, e.angle_deg, e.polarity, e.strength)
+    return Ellipse((e.cx + 0.5) * scale - 0.5 + x0, (e.cy + 0.5) * scale - 0.5 + y0,
+                   e.a * scale, e.b * scale, e.angle_deg, e.polarity, e.strength)
+
+
+def _refit_undistorted(c: _Candidate, x0: float, y0: float, scale: int, cam: CameraModel) -> Ellipse:
+    pts = (c.contour.astype(np.float64) + 0.5) * scale - 0.5 + (x0, y0)
+    u = cam.undistort_points(pts).astype(np.float32)
+    (cx, cy), (A, B), ang = cv2.fitEllipse(u)
+    e = c.ellipse
+    return Ellipse(cx, cy, max(A, B) / 2, min(A, B) / 2, ang if A >= B else ang + 90.0, e.polarity, e.strength)
+
+
+def _centre(ells: tuple[Ellipse, ...], method: str) -> tuple[float, float]:
+    f = {"median": np.median, "mean": np.mean}[method]
+    return float(f([e.cx for e in ells])), float(f([e.cy for e in ells]))
+
+
+def clip_roi(roi: Roi, shape: tuple[int, ...]) -> Roi:
+    x, y, w, h = roi
+    x0, y0 = max(int(x), 0), max(int(y), 0)
+    x1, y1 = min(int(x + w), shape[1]), min(int(y + h), shape[0])
+    return x0, y0, max(x1 - x0, 0), max(y1 - y0, 0)
+
+
+def detect(frame: np.ndarray, cfg: DetectorConfig = DetectorConfig(), *, roi: Roi | None = None,
+           downscale: int = 1, camera: CameraModel | None = None) -> Detection | None:
+    """Find the concentric-ring payload marker.
+
+    frame: 8-bit mono (BGR is converted). roi: optional (x, y, w, h) search window in frame px.
+    downscale: integer factor applied to the searched image (for big rings at low altitude).
+    camera: optional intrinsics; adds centre/ellipses refit on undistorted contour points.
+    Returns None when no group with >= cfg.min_distinct_sizes ring sizes is found. Otherwise the best group,
+    with `confident` set by the confidence gate: treat non-confident detections as "maybe" (they include
+    the best noise group of a payload-free frame).
+    """
+    img = _as_gray_u8(frame)
+    x0 = y0 = 0
+    if roi is not None:
+        x0, y0, w, h = clip_roi(roi, img.shape)
+        if w < cfg.window_px or h < cfg.window_px:
+            return None
+        img = img[y0:y0 + h, x0:x0 + w]
+    if downscale > 1:
+        img = cv2.resize(img, (img.shape[1] // downscale, img.shape[0] // downscale), interpolation=cv2.INTER_AREA)
+    grp = best_group(find_ellipses(img, cfg), cfg)
+    if grp is None:
+        return None
+    n_sizes = len({round(c.ellipse.a) for c in grp})
+    strength = float(sum(c.ellipse.strength for c in grp))
+    confident = strength >= cfg.confident_strength or (
+        n_sizes >= cfg.confident_min_sizes and strength >= cfg.confident_strength_multi)
+    grp.sort(key=lambda c: -c.ellipse.a)
+    ells = tuple(_map_back(c.ellipse, x0, y0, downscale) for c in grp)
+    centre = _centre(ells, cfg.centre_method)
+    cu = eu = None
+    if camera is not None:
+        eu = tuple(_refit_undistorted(c, x0, y0, downscale, camera) for c in grp)
+        cu = _centre(eu, cfg.centre_method)
+    return Detection(centre=centre, ellipses=ells, strength=strength, n_sizes=n_sizes, confident=confident,
+                     centre_undistorted=cu,
+                     ellipses_undistorted=eu, roi=None if roi is None else (x0, y0, *clip_roi(roi, frame.shape)[2:]))
