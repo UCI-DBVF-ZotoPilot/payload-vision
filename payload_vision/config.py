@@ -64,6 +64,10 @@ class DetectorConfig:
     label_size_tol_px: float = 1.0         # ... + this / a (blur moves narrow bands' edges apart by ~1 px)
     label_dup_tol: float = 0.015           # ellipses closer in size share a label (two contours of one edge)
     label_prior_tol: float = 0.15          # |log(fitted / prior depth)| beyond which a hypothesis is rejected
+    # without a depth prior, a group with fewer distinct ring sizes than this is not labelled: two sizes
+    # fit several alias depths (2026-12-15, tracking_tests validation_07 pass 1: f357-358 of the moderate
+    # flight-noise descent were mislabelled from two sizes). 0 = label any group (before 2026-12-15).
+    label_min_sizes_no_prior: int = 3
     label_polarity_offset_px: float = 1.5  # edge polarity: image sampled this far outside vs inside
     label_polarity_samples: int = 48
     # centre_labelled falls back to `centre` beyond this camera-to-ring-plane depth. No limit by default

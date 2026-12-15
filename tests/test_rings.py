@@ -60,6 +60,19 @@ def test_depth_prior_rejects_contradicting_hypotheses():
     assert rings.label_edges(tuple(ells), pol, F, G, CFG, depth_prior_m=1.0) == [None] * len(ells)
 
 
+def test_two_sizes_without_prior_are_not_labelled():
+    # validation_07 research pass 1: two ring sizes alone fit several alias depths (f357-358 of the moderate
+    # flight-noise descent were mislabelled that way, 0.68-0.71 px). Without a depth prior, fewer than
+    # label_min_sizes_no_prior distinct sizes are left unlabelled; with a prior they are still labelled.
+    ells, pol, names, _ = _nadir(5.0, edges=("code_out", "hole"))
+    assert rings.label_edges(tuple(ells), pol, F, G, CFG) == [None] * len(ells)
+    assert rings.label_edges(tuple(ells), pol, F, G, CFG, depth_prior_m=5.0) == names
+    off = replace(CFG, label_min_sizes_no_prior=0)            # 0: the old behaviour
+    assert rings.label_edges(tuple(ells), pol, F, G, off) == names
+    ells3, pol3, names3, _ = _nadir(5.0, edges=("code_out", "b2_out", "hole"))
+    assert rings.label_edges(tuple(ells3), pol3, F, G, CFG) == names3
+
+
 def test_labelled_centre_removes_parallax_and_edge_bias():
     ells, pol, names, truth = _nadir(2.5)
     c, method = rings.labelled_centre(tuple(ells), names, CAM0, G)

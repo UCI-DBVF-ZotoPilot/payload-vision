@@ -78,6 +78,8 @@ def label_edges(ells_u: tuple[Ellipse, ...], pol: list[int], f_px: float, geom: 
             clusters[-1].append(i)
         else:
             clusters.append([i])
+    if depth_prior_m is None and len(clusters) < cfg.label_min_sizes_no_prior:
+        return [None] * len(ells_u)                      # too few sizes to pin the depth without a prior
     ca = [float(np.mean([ells_u[i].a for i in c])) for c in clusters]
     cp = [1 if sum(pol[i] for i in c) > 0 else -1 for c in clusters]
     edges = sorted(geom.edges, key=lambda e: -e.r_m)
