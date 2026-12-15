@@ -16,7 +16,9 @@ from payload_vision.marker import DBVF_RINGS_V1 as G
 
 F, PP = 914.5, np.array([650.0, 405.0])
 CAM0 = CameraModel(np.array([[F, 0, PP[0]], [0, F, PP[1]], [0, 0, 1]]), np.zeros(5))
-CFG = DetectorConfig(label_rings=True)
+# the synthetic assignment tests check sizes / polarity / prior with every edge exact; the post-step that drops
+# an edge merged with the code band (label_merged_gap_px) is tested on its own below
+CFG = DetectorConfig(label_rings=True, label_merged_gap_px=0.0)
 
 
 def _nadir(depth_ref, offset_m=(0.6, -0.3), edges=("code_out", "b2_out", "b2_in", "b1_out", "b1_in", "hole"),
@@ -84,6 +86,20 @@ def test_spurious_largest_ellipse_does_not_block_labels():
     assert rings.label_edges(tuple(ells), pol, F, G, CFG, depth_prior_m=1.5) == names
     old = replace(CFG, label_anchor_clusters=1)                # 1: anchor on the largest only (before)
     assert rings.label_edges(tuple(ells), pol, F, G, old, depth_prior_m=1.5) == [None] * len(ells)
+
+
+def test_edge_merged_with_code_band_is_not_labelled():
+    # validation_07 research pass 3: b2_out (12.5 cm) sits 5 mm inside code_in (13.0 cm, the sectored code
+    # band); where that gap images under label_merged_gap_px the blurred b2_out edge is pulled towards the code
+    # band and the b2 midline is biased (moderate descent 2.5-3 m: p95 0.31 px). Such an edge stays unlabelled.
+    edges = ("b2_out", "b2_in", "b1_out", "b1_in")
+    on = DetectorConfig(label_rings=True)                      # the default, label_merged_gap_px 2.0
+    assert on.label_merged_gap_px == 2.0
+    ells, pol, names, _ = _nadir(2.5, edges=edges)            # gap 914.5 x 0.005 / 2.5 = 1.83 px < 2
+    assert rings.label_edges(tuple(ells), pol, F, G, on) == [None if n == "b2_out" else n for n in names]
+    assert rings.label_edges(tuple(ells), pol, F, G, CFG) == names   # 0: the old behaviour
+    ells, pol, names, _ = _nadir(1.5, edges=edges)            # 3.05 px: kept
+    assert rings.label_edges(tuple(ells), pol, F, G, on) == names
 
 
 def test_labelled_centre_removes_parallax_and_edge_bias():

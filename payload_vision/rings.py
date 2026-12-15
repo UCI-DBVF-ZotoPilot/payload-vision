@@ -134,6 +134,14 @@ def label_edges(ells_u: tuple[Ellipse, ...], pol: list[int], f_px: float, geom: 
         for c, n in zip(clusters, best[1]):
             for i in c:
                 out[i] = n
+    if cfg.label_merged_gap_px > 0 and any(out):
+        # an edge whose next edge outward is a sectored (polarity 0) code edge imaged closer than
+        # label_merged_gap_px: blur pulls it towards the code band, so it is not used (2026-12-15)
+        d = plane_depth(ells_u, out, f_px, geom)
+        by_r = sorted(geom.edges, key=lambda e: e.r_m)
+        drop = {e.name for e, nxt in zip(by_r, by_r[1:])
+                if nxt.polarity == 0 and d and f_px * (nxt.r_m - e.r_m) / (d + zr - e.z_m) < cfg.label_merged_gap_px}
+        out = [None if n in drop else n for n in out]
     return out
 
 

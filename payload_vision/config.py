@@ -72,6 +72,10 @@ class DetectorConfig:
     # f599 of the moderate descent a payload/shadow outline was the largest ellipse and blocked every
     # hypothesis). 1 = the largest only (before 2026-12-15).
     label_anchor_clusters: int = 3
+    # an edge whose next edge outward is the sectored code band (polarity 0) is left unlabelled where that gap
+    # images narrower than this (px): blur pulls the edge towards the bright code (2026-12-15, validation_07
+    # pass 3: b2_out 5 mm inside code_in; moderate descent 2.5-3 m p95 0.306 -> 0.046 px). 0 = off.
+    label_merged_gap_px: float = 2.0
     label_polarity_offset_px: float = 1.5  # edge polarity: image sampled this far outside vs inside
     label_polarity_samples: int = 48
     # centre_labelled falls back to `centre` beyond this camera-to-ring-plane depth. No limit by default
