@@ -76,7 +76,8 @@ The unit tests read a few frames and the camera intrinsics produced by sim2real:
 ### `Tracker`
 `Tracker.update(frame)` runs a full-frame `detect` until it gets a **confident** detection. After that
 it searches a square ROI of half-size 1.6 x a_max + the threshold window around the last centre. The
-ROI is downscaled by `floor(a_max / 20 px)`, so the largest ring is about 20 px. A ROI hit is accepted
+ROI is downscaled by `floor(a_max / 40 px)` (full resolution until the largest ring is 80 px, ~1.7 m),
+the crop trimmed to a multiple of the factor so the map back to frame pixels is exact. A ROI hit is accepted
 if it lies within 0.5 x a_max + 2 px of the last centre; on a miss the next call is full-frame.
 `last_mode` reports `"full"`, `"roi"` or `"none"`.
 

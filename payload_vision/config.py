@@ -67,5 +67,7 @@ class TrackerConfig:
     roi_scale: float = 1.6                 # ROI half-size = roi_scale x largest ring semi-major + window
     roi_min_half_px: int = 48
     max_jump_frac: float = 0.5             # reject a ROI hit further than this x a_max from the last centre
-    target_semi_major_px: float = 20.0     # downscale the ROI so the largest ring is about this big
+    target_semi_major_px: float = 40.0     # downscale the ROI so the largest ring is at least this big
+    # 20 -> 40 (2026-12-14): downscaling a 40-80 px ring cost precision near the ground (2-3.6 m: median
+    # 0.29-0.83 vs 0.11-0.21 px full-res); 40 keeps full resolution to a_max 80 px (~1.7 m) at <= 8 ms
     max_lost_frames: int = 0               # ROI misses tolerated before the next frame is full-frame

@@ -112,3 +112,13 @@ def test_undistorted_centre():
     assert isinstance(det, Detection) and det.centre_undistorted is not None
     tu = cam.undistort_points(truth[None])[0]
     assert np.hypot(*(np.array(det.centre_undistorted) - tu)) < 3.0
+
+
+@pytest.mark.parametrize("scale", [2, 3])
+def test_downscaled_roi_independent_of_crop_size(scale):
+    # crops that are not a multiple of the factor used to stretch the image: the centre moved with the
+    # crop width by up to 1.1 px at 2 m (2026-12-14)
+    img, _ = load("payload_id_A5/h02.00_u+0.00_v+0.00")
+    cx, cy = (int(v) for v in detect(img).centre)
+    c = np.array([detect(img, roi=(cx - 140, cy - 140, w, w), downscale=scale).centre for w in (300, 301, 302, 304)])
+    assert np.ptp(c, axis=0).max() < 0.05

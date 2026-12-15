@@ -147,6 +147,9 @@ def detect(frame: np.ndarray, cfg: DetectorConfig = DetectorConfig(), *, roi: Ro
             return None
         img = img[y0:y0 + h, x0:x0 + w]
     if downscale > 1:
+        # trim to a multiple of the factor: resizing w px to w // downscale stretches by w / (w // downscale),
+        # not downscale, and _map_back assumes exactly downscale (up to 1.8 px centre error at 2 m, 2026-12-14)
+        img = img[:img.shape[0] - img.shape[0] % downscale, :img.shape[1] - img.shape[1] % downscale]
         img = cv2.resize(img, (img.shape[1] // downscale, img.shape[0] // downscale), interpolation=cv2.INTER_AREA)
     grp = best_group(find_ellipses(img, cfg), cfg)
     if grp is None:
