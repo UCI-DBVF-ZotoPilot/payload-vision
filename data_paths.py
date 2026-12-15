@@ -30,3 +30,12 @@ def renders_dir() -> Path | None:
 def intrinsics_file() -> Path | None:
     """Calibrated camera intrinsics JSON (env PAYLOAD_INTRINSICS)."""
     return _first("PAYLOAD_INTRINSICS", _INTRINSICS)
+
+def tilted_renders_dir() -> Path | None:
+    """tracking_tests' flight-noise renders (tilted camera; pose.json with camera_to_m), env TILT_RENDERS,
+    else the sibling ../tracking_tests/frame_following/renders/descent_noisy_moderate_s1."""
+    if os.environ.get("TILT_RENDERS"):
+        return Path(os.environ["TILT_RENDERS"])
+    p = SIM2REAL.parent / "tracking_tests" / "frame_following" / "renders" / "descent_noisy_moderate_s1"
+    return p if p.is_dir() else None
+

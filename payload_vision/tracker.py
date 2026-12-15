@@ -38,27 +38,31 @@ class Tracker:
         cx, cy = det.centre
         return (int(round(cx)) - half, int(round(cy)) - half, 2 * half, 2 * half), scale
 
-    def update(self, frame: np.ndarray) -> Detection | None:
+    def update(self, frame: np.ndarray, gravity_cam=None) -> Detection | None:
+        """gravity_cam: optional gravity direction in camera coordinates (x right, y down, z along the
+        optical axis; nadir = (0, 0, 1)), e.g. from the IMU attitude and the camera mount. With label_rings
+        it makes centre_labelled correct for a tilted camera (payload_vision.rings). None: as before."""
         if self.last is not None:
             roi, scale = self.roi_for(self.last)
-            d = detect(frame, self.det_cfg, roi=roi, downscale=scale, camera=self.camera, depth_prior_m=self.depth_prior)
+            d = detect(frame, self.det_cfg, roi=roi, downscale=scale, camera=self.camera, depth_prior_m=self.depth_prior,
+                       gravity_cam=gravity_cam)
             if d is not None and math.dist(d.centre, self.last.centre) <= self.cfg.max_jump_frac * self.last.largest.a + 2:
                 self.last, self.lost, self.last_mode = d, 0, "roi"
-                self._update_prior(d)
+                self._update_prior(d, gravity_cam)
                 return d
             self.lost += 1
             if self.lost <= self.cfg.max_lost_frames:
                 self.last_mode = "none"
                 return None
-        d = detect(frame, self.det_cfg, camera=self.camera, depth_prior_m=self.depth_prior)
+        d = detect(frame, self.det_cfg, camera=self.camera, depth_prior_m=self.depth_prior, gravity_cam=gravity_cam)
         if d is None or not d.confident:          # acquire only on confident detections
             self.reset()
             return None
         self.last, self.lost, self.last_mode = d, 0, "full"
-        self._update_prior(d)
+        self._update_prior(d, gravity_cam)
         return d
 
-    def _update_prior(self, d: Detection) -> None:
+    def _update_prior(self, d: Detection, gravity_cam=None) -> None:
         """Next frame's ring-plane depth prior: this frame's labelled depth (kept when none)."""
         if d.labels is None or self.camera is None:
             return

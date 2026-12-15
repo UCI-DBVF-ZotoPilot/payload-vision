@@ -10,6 +10,11 @@ mixes both. With labels:
   2. "pair": a band's inner and outer edge centres are averaged (the edge biases cancel); median over bands;
   3. "inner": with no band pair, the median of the corrected inner-edge centres;
   4. otherwise (and beyond cfg.label_max_depth_m, unlimited by default), `centre` is used.
+Step 1 for a nadir camera: the axis images as the line through the principal point, so each centre is
+scaled about it. With the camera attitude (gravity_cam, 2026-12-15) the plane of every edge is known: the
+ellipse is back-projected onto that plane, which gives the circle's 3D centre (exact under tilt, including
+the shift of a tilted circle's ellipse centre), and that centre is moved up the vertical to z_ref and
+projected. For gravity_cam = (0, 0, 1) this reduces to the nadir formula.
 
 Labelling (all in undistorted px): near-equal ellipses (the two threshold contours of one edge after the
 sub-pixel refit) are merged; each cluster gets its polarity, sampled across the ellipse; for every
@@ -129,9 +134,81 @@ def plane_depth(ells_u: tuple[Ellipse, ...], labels, f_px: float, geom: RingGeom
     return float(np.median(ds)) if ds else None
 
 
-def labelled_centre(ells_u: tuple[Ellipse, ...], labels, camera: CameraModel, geom: RingGeometry
-                    ) -> tuple[tuple[float, float] | None, str]:
-    """(centre in the z_ref plane, undistorted px, or None; which estimate: "pair", "inner" or "none")."""
+def gravity_unit(gravity_cam) -> np.ndarray:
+    """Unit gravity direction in camera coordinates (x right, y down, z along the optical axis)."""
+    g = np.asarray(gravity_cam, np.float64).reshape(3)
+    n = float(np.linalg.norm(g))
+    if not n > 0:
+        raise ValueError(f"gravity_cam must be a non-zero 3-vector, got {gravity_cam!r}")
+    return g / n
+
+
+def _circle_centres_3d(ells: list[Ellipse], r_m: np.ndarray, g: np.ndarray, Kinv: np.ndarray, n: int = 16
+                       ) -> np.ndarray:
+    """3D centres (camera frame, m; NaN rows where it fails) of circles of radii r_m in planes with unit
+    normal g (pointing away from the camera) that image as the undistorted ellipses: each ellipse's rays
+    meet the plane g.X = 1 in a conic (a circle when g is right); its centre, scaled so its semi-major
+    axis is r_m (for a nadir g the image semi-major axis, as in the nadir formula). n exact points per
+    ellipse define the conic (5 would do)."""
+    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    E = np.array([(e.cx, e.cy, e.a, e.b, math.radians(e.angle_deg)) for e in ells])
+    cx, cy, a, b, th = (E[:, k:k + 1] for k in range(5))
+    x, y = a * np.cos(t), b * np.sin(t)                                # (m, n)
+    u = cx + x * np.cos(th) - y * np.sin(th)
+    v = cy + x * np.sin(th) + y * np.cos(th)
+    rays = np.einsum("ij,mjn->min", Kinv, np.stack([u, v, np.ones_like(u)], axis=1))   # (m, 3, n)
+    den = np.einsum("i,min->mn", g, rays)
+    ok = np.all(den > 1e-9, axis=1)                                    # plane in front along every ray
+    X = rays / np.where(den > 1e-9, den, 1.0)[:, None, :]
+    e1 = np.cross(g, (1.0, 0.0, 0.0) if abs(g[0]) < 0.9 else (0.0, 1.0, 0.0))
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(g, e1)
+    s, q = np.einsum("i,min->mn", e1, X), np.einsum("i,min->mn", e2, X)
+    s0, q0 = s.mean(axis=1, keepdims=True), q.mean(axis=1, keepdims=True)
+    k = 1.0 / np.maximum(np.ptp(s, axis=1), np.ptp(q, axis=1))[:, None]   # conditioning
+    uu, vv = (s - s0) * k, (q - q0) * k
+    _, _, vt = np.linalg.svd(np.stack([uu * uu, uu * vv, vv * vv, uu, vv, np.ones_like(uu)], axis=2))
+    A, B, C, D, Ee, F = vt[:, -1, :].T
+    det = 4 * A * C - B * B
+    det = np.where(det != 0, det, np.nan)
+    cu, cv = (B * Ee - 2 * C * D) / det, (B * D - 2 * A * Ee) / det      # solve [[2A, B], [B, 2C]] c = (-D, -E)
+    Fc = F + (D * cu + Ee * cv) / 2
+    tr, dd = A + C, np.sqrt((A - C) ** 2 + B * B)
+    lam_small = np.where(np.abs(tr - dd) < np.abs(tr + dd), (tr - dd) / 2, (tr + dd) / 2)   # eigenvalue of the long axis
+    with np.errstate(invalid="ignore", divide="ignore"):
+        semi_major = np.sqrt(-Fc / lam_small) / k[:, 0]
+    good = ok & (det > 0) & np.isfinite(semi_major) & (semi_major > 0)
+    h = r_m / np.where(good, semi_major, np.nan)                         # distance of each edge's plane along g
+    s_c, q_c = s0[:, 0] + cu / k[:, 0], q0[:, 0] + cv / k[:, 0]
+    return h[:, None] * (g[None, :] + s_c[:, None] * e1[None, :] + q_c[:, None] * e2[None, :])
+
+
+def tilted_axis_points(ells_u: tuple[Ellipse, ...], labels, camera: CameraModel, geom: RingGeometry,
+                       gravity_cam) -> list[tuple[str, np.ndarray, np.ndarray]]:
+    """For each labelled ellipse: (edge name, its centre, the payload axis point in the z_ref plane from
+    it), undistorted px, for a camera whose gravity direction is gravity_cam."""
+    g = gravity_unit(gravity_cam)
+    K = camera.K.astype(np.float64)
+    Kinv = np.linalg.inv(K)
+    sel = [(e, geom.edge(n)) for e, n in zip(ells_u, labels) if n]
+    if not sel:
+        return []
+    c3 = _circle_centres_3d([e for e, _ in sel], np.array([ed.r_m for _, ed in sel]), g, Kinv)
+    c3 = c3 - np.array([geom.z_ref_m - ed.z_m for _, ed in sel])[:, None] * g   # up the vertical to z_ref
+    p = c3 @ K.T
+    return [(ed.name, np.array([e.cx, e.cy]), pi[:2] / pi[2]) for (e, ed), pi in zip(sel, p)
+            if np.all(np.isfinite(pi)) and pi[2] > 0]
+
+
+def labelled_centre(ells_u: tuple[Ellipse, ...], labels, camera: CameraModel, geom: RingGeometry,
+                    gravity_cam=None) -> tuple[tuple[float, float] | None, str]:
+    """(centre in the z_ref plane, undistorted px, or None; which estimate: "pair", "inner" or "none").
+    gravity_cam: gravity direction in camera coordinates (None: nadir camera)."""
+    by = {}
+    if gravity_cam is not None:
+        for n, _, p in tilted_axis_points(ells_u, labels, camera, geom, gravity_cam):
+            by.setdefault(n, []).append(p)
+        return combine_axis_points(by, geom)
     f = float(camera.K[0, 0] + camera.K[1, 1]) / 2
     pp = camera.K[:2, 2]
 
@@ -140,10 +217,14 @@ def labelled_centre(ells_u: tuple[Ellipse, ...], labels, camera: CameraModel, ge
         d = f * g.r_m / e.a
         return pp + (np.array([e.cx, e.cy]) - pp) * d / (d + g.z_m - geom.z_ref_m)
 
-    by = {}
     for e, n in zip(ells_u, labels):
         if n:
             by.setdefault(n, []).append(at_ref(e, n))
+    return combine_axis_points(by, geom)
+
+
+def combine_axis_points(by: dict, geom: RingGeometry) -> tuple[tuple[float, float] | None, str]:
+    """Band midlines ("pair"), else inner edges ("inner"), from per-edge axis points."""
     mids = [(np.mean(by[i], axis=0) + np.mean(by[o], axis=0)) / 2 for i, o in geom.bands if i in by and o in by]
     if mids:
         c = np.median(mids, axis=0)

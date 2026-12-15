@@ -51,6 +51,7 @@ The unit tests read a few frames and the camera intrinsics produced by sim2real:
 | `camera` (optional) | `CameraModel(K, dist)` | OpenCV pinhole + distortion for this resolution. `CameraModel.from_json(intrinsics.json)`. Adds undistorted outputs; detection itself runs on raw pixels |
 | `roi` (optional) | `(x, y, w, h)` px | restrict the search (a hint from the tracker, the EKF or the previous frame) |
 | `downscale` (optional) | int | integer downscale of the searched image (for big rings at low altitude) |
+| `gravity_cam` (optional) | 3-vector | with `label_rings`: gravity direction in camera coordinates (x right, y down, z along the optical axis; nadir = `(0, 0, 1)`), from the IMU attitude and the camera mount. Makes `centre_labelled` correct for a tilted camera; `None` (default): nadir, outputs as before |
 
 ### Outputs: `detect(...) -> Detection | None`
 | field | meaning |
@@ -84,7 +85,7 @@ the crop trimmed to a multiple of the factor so the map back to frame pixels is 
 if it lies within 0.5 x a_max + 2 px of the last centre; on a miss the next call is full-frame.
 `last_mode` reports `"full"`, `"roi"` or `"none"`. With `label_rings` (and a `camera`), the tracker passes
 the previous frame's ring-plane depth (from its labels: `depth_prior`) to `detect`, which rejects label
-hypotheses more than 15 % off it.
+hypotheses more than 15 % off it. `Tracker.update(frame, gravity_cam=...)` passes the attitude on.
 
 ID decoding costs ~11 ms. It is not per-frame work: decode on acquisition and then every N frames, or
 vote across frames (see below).
@@ -172,6 +173,24 @@ a downscale when the expected ring size allows.
    IDs unchanged (all correct); ROI cost +0.6 ms median (descent100_full 2.1 -> 2.7 ms). The 4 m limit
    (`label_max_depth_m`) was lifted on 2026-12-14 (user): every sequence and band is better without it.
    Still open: above ~4 m only the inner edges are usually labelled (their +0.1 px bias stays).
+
+   **Tilted camera (2026-12-15):** the nadir correction above moves each edge toward the principal point,
+   which is the image of the payload axis only for a nadir camera; on the flight-noise descent (9-21 deg
+   roll/pitch) it made `centre_labelled` worse than `centre`. With `gravity_cam` every labelled ellipse is
+   back-projected onto its own (level) plane, which gives the circle's 3D centre exactly (parallax and the
+   shifted centre of a tilted circle's ellipse), and moved up the vertical to the 0.405 m plane. The
+   0.75 px guard then compares with `centre` minus the model's own offset (median ellipse centre - axis
+   point), since under tilt the edges legitimately sit ~1 px from the axis. Tracker, median / p95 / max px
+   (tracking_tests `accuracy_pass_2/tilt_result.md`):
+
+   | sequence | `centre` | `centre_labelled`, no attitude | with `gravity_cam` |
+   |---|---|---|---|
+   | flight-noise moderate descent (494 found) | 0.279 / 0.662 / 0.987 | 0.387 / 0.850 / 0.987 | **0.049 / 0.229 / 0.987** |
+   | ... 4-10 / 3-4 / 2.5-3 / 1.9-2.5 m median | 0.256 / 0.210 / 0.400 / 0.676 | 0.423 / 0.210 / 0.400 / 0.676 | 0.067 / 0.032 / 0.033 / 0.024 |
+   | four nadir sequences | see above | see above | same to 1e-4 px |
+
+   IDs unchanged (490 accepted, 0 wrong). Cost +0.3-0.4 ms median. Without `gravity_cam` every output is
+   unchanged.
 2. **Sub-pixel edges: done 2026-12-14** (`subpixel_edges`). The threshold contour sits where the blurred
    edge crosses local mean + 0.5 sd, which moves with the paint's brightness. Sun shading on the funnel
    cone shifted inner and outer band edges' centres in opposite directions by 0.2-0.4 px. The refit on

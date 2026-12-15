@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 import pytest
 
-from data_paths import intrinsics_file, renders_dir
+from data_paths import intrinsics_file, renders_dir, tilted_renders_dir
 from payload_vision import CameraModel, DetectorConfig, Ellipse, Tracker, detect, rings
 from payload_vision.marker import DBVF_RINGS_V1 as G
 
@@ -147,3 +147,100 @@ def test_unlabelled_group_falls_back_to_centre():
     img, cam = _frame("payload_grass/h07.00_u+0.97_v+0.00")
     d = detect(img, CFG, camera=cam)
     assert d.centre_labelled_method == "none" and d.centre_labelled == d.centre
+
+
+
+# --- tilted camera (gravity_cam, 2026-12-15) -------------------------------------------------------------
+
+def _rot(roll_deg, pitch_deg):
+    """World (z up) -> camera (x right, y down, z forward) for a camera looking down, rolled and pitched."""
+    nadir = np.array([[1.0, 0, 0], [0, -1, 0], [0, 0, -1]])
+    r, p = math.radians(roll_deg), math.radians(pitch_deg)
+    Rx = np.array([[1, 0, 0], [0, math.cos(p), -math.sin(p)], [0, math.sin(p), math.cos(p)]])
+    Ry = np.array([[math.cos(r), 0, math.sin(r)], [0, 1, 0], [-math.sin(r), 0, math.cos(r)]])
+    return Ry @ Rx @ nadir
+
+
+def _tilted(height_m, roll_deg, pitch_deg, offset_m=(0.3, -0.2), edges=("b2_out", "b2_in", "b1_out", "b1_in")):
+    """Exact undistorted ellipses (fitted to the projected circles) of the named edges, the truth (payload
+    axis point in the z_ref plane, px) and gravity in camera coordinates; camera height_m above the
+    payload's bottom face."""
+    R = _rot(roll_deg, pitch_deg)
+    cam_w = np.array([0.0, 0.0, height_m])
+    K = CAM0.K
+
+    def px(Xw):
+        c = (np.atleast_2d(Xw) - cam_w) @ R.T
+        p = c @ K.T
+        return p[:, :2] / p[:, 2:]
+
+    t = np.linspace(0, 2 * np.pi, 360, endpoint=False)
+    ells, names = [], []
+    for n in edges:
+        e = G.edge(n)
+        pts = np.c_[offset_m[0] + e.r_m * np.cos(t), offset_m[1] + e.r_m * np.sin(t), np.full_like(t, e.z_m)]
+        (cx, cy), (A, B), ang = cv2.fitEllipse(px(pts).astype(np.float32))
+        ells.append(Ellipse(cx, cy, max(A, B) / 2, min(A, B) / 2, ang if A >= B else ang + 90.0, 1, 1.0))
+        names.append(n)
+    truth = px([offset_m[0], offset_m[1], G.z_ref_m])[0]
+    return tuple(ells), names, truth, R @ np.array([0.0, 0.0, -1.0])
+
+
+def test_tilted_camera_centre_from_attitude():
+    # 2 m, 15 deg roll / -10 deg pitch: the edges' ellipse centres sit up to ~1 px apart; the nadir
+    # formula is off by > 0.3 px, the attitude-aware centre lands on the axis point
+    ells, names, truth, g = _tilted(2.0, 15.0, -10.0)
+    assert max(math.dist((e.cx, e.cy), truth) for e in ells) > 0.5
+    c_nadir, _ = rings.labelled_centre(ells, names, CAM0, G)
+    assert math.dist(c_nadir, truth) > 0.3
+    c, method = rings.labelled_centre(ells, names, CAM0, G, gravity_cam=g)
+    assert method == "pair" and math.dist(c, truth) < 0.01
+    # inner edges only, 8 m, 20 deg roll
+    ells, names, truth, g = _tilted(8.0, 20.0, 0.0, edges=("b2_in", "b1_in", "hole"))
+    c, method = rings.labelled_centre(ells, names, CAM0, G, gravity_cam=g)
+    assert method == "inner" and math.dist(c, truth) < 0.01
+
+
+def test_nadir_gravity_reduces_to_the_nadir_formula():
+    ells, pol, names, truth = _nadir(2.5)
+    c0, m0 = rings.labelled_centre(tuple(ells), names, CAM0, G)
+    c1, m1 = rings.labelled_centre(tuple(ells), names, CAM0, G, gravity_cam=(0, 0, 2.0))   # any length
+    assert m1 == m0 and math.dist(c0, c1) < 1e-6
+
+
+def test_gravity_must_be_a_direction():
+    with pytest.raises(ValueError):
+        rings.gravity_unit((0, 0, 0))
+
+
+def _pose_truth(pose, cam):
+    """Ring centre (raw px) from tracking_tests' pose.json: PBRT LookAt (x right, y down, z forward), the
+    axis point ring_z_m + lift_m above the soil; renders since sim2real 62205bc are unmagnified."""
+    frm, to, up = (np.asarray(pose[k], float) for k in ("camera_from_m", "camera_to_m", "camera_up"))
+    z = (to - frm) / np.linalg.norm(to - frm)
+    y = -(up - up @ z * z)
+    y /= np.linalg.norm(y)
+    R = np.stack([np.cross(y, z), y, z])
+    Xw = np.array([*pose["payload_at_m"], pose["ring_z_m"] + pose["lift_m"]])
+    uv, _ = cv2.projectPoints(Xw[None], cv2.Rodrigues(R)[0], -R @ frm, cam.K, cam.dist)
+    return uv.reshape(2), R @ np.array([0.0, 0.0, -1.0])
+
+
+def test_tilted_render_frame():
+    # flight-noise moderate descent, f0600: 1.95 m, 9 deg roll / -13 deg pitch (tracking_tests b10c455)
+    d0 = tilted_renders_dir()
+    p = d0 / "f0600" if d0 else None
+    if not (p and (p / "3_mjpeg.png").is_file() and intrinsics_file() and intrinsics_file().is_file()):
+        pytest.skip("tilted render or intrinsics missing")
+    img = cv2.imread(str(p / "3_mjpeg.png"), cv2.IMREAD_GRAYSCALE)
+    cam = CameraModel.from_json(intrinsics_file())
+    pose = json.loads((p / "pose.json").read_text())
+    assert pose.get("optics_image_scale", 0) == 1
+    truth, g = _pose_truth(pose, cam)
+    d = detect(img, CFG, camera=cam, gravity_cam=g)
+    assert math.dist(d.centre, truth) > 0.5                      # cone parallax under tilt
+    assert d.centre_labelled_method == "pair" and math.dist(d.centre_labelled, truth) < 0.15
+    # without the attitude the same labels get the nadir correction: 0.81 px off (unchanged behaviour)
+    n = detect(img, CFG, camera=cam)
+    assert n.labels == d.labels and math.dist(n.centre_labelled, truth) > 0.5
+    assert n.centre == d.centre and n.ellipses == d.ellipses
