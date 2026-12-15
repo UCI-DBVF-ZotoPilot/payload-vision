@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from . import rings
 from .camera import CameraModel
 from .config import DetectorConfig
 from .types import Detection, Ellipse
@@ -207,12 +208,15 @@ def clip_roi(roi: Roi, shape: tuple[int, ...]) -> Roi:
 
 
 def detect(frame: np.ndarray, cfg: DetectorConfig = DetectorConfig(), *, roi: Roi | None = None,
-           downscale: int = 1, camera: CameraModel | None = None) -> Detection | None:
+           downscale: int = 1, camera: CameraModel | None = None,
+           depth_prior_m: float | None = None) -> Detection | None:
     """Find the concentric-ring payload marker.
 
     frame: 8-bit mono (BGR is converted). roi: optional (x, y, w, h) search window in frame px.
     downscale: integer factor applied to the searched image (for big rings at low altitude).
     camera: optional intrinsics; adds centre/ellipses refit on undistorted contour points.
+    depth_prior_m: with cfg.label_rings, the expected camera-to-ring-plane depth (the Tracker passes the
+    previous frame's); None = label without a prior.
     Returns None when no group with >= cfg.min_distinct_sizes ring sizes is found. Otherwise the best group,
     with `confident` set by the confidence gate: treat non-confident detections as "maybe" (they include
     the best noise group of a payload-free frame).
@@ -248,7 +252,30 @@ def detect(frame: np.ndarray, cfg: DetectorConfig = DetectorConfig(), *, roi: Ro
     if camera is not None:
         eu = tuple(_refit_undistorted(c, x0, y0, downscale, camera) for c in grp)
         cu = _centre(eu, cfg.centre_method)
+    lab = {}
+    if cfg.label_rings and camera is not None:
+        lab = _label(_as_gray_u8(frame), ells, eu, centre, camera, cfg, depth_prior_m)
     return Detection(centre=centre, ellipses=ells, strength=strength, n_sizes=n_sizes, confident=confident,
                      centre_undistorted=cu,
                      ellipses_undistorted=eu, roi=None if roi is None else (x0, y0, *clip_roi(roi, frame.shape)[2:]),
-                     ellipses_contour=ells_contour)
+                     ellipses_contour=ells_contour, **lab)
+
+
+def _label(full: np.ndarray, ells, eu, centre, camera: CameraModel, cfg: DetectorConfig, depth_prior_m) -> dict:
+    """Detection fields of ring labelling (payload_vision.rings)."""
+    geom = cfg.ring_geometry
+    f = float(camera.K[0, 0] + camera.K[1, 1]) / 2
+    pol = rings.edge_polarity(full, ells, cfg.label_polarity_offset_px, cfg.label_polarity_samples)
+    labels = rings.label_edges(eu, pol, f, geom, cfg, depth_prior_m)
+    c, method = rings.labelled_centre(eu, labels, camera, geom)
+    depth = rings.plane_depth(eu, labels, f, geom)
+    cl = centre
+    if c is not None:
+        craw = camera.distort_points(np.array([c]))[0]
+        if math.dist(craw, centre) > cfg.label_max_shift_px:     # inconsistent: distrust the labels
+            labels, c = [None] * len(labels), None
+        elif depth is not None and depth <= cfg.label_max_depth_m:
+            cl = (float(craw[0]), float(craw[1]))
+            return dict(labels=tuple(labels), centre_labelled=cl, centre_plane_z=geom.z_ref_m,
+                        centre_labelled_method=method)
+    return dict(labels=tuple(labels), centre_labelled=cl, centre_plane_z=geom.z_ref_m, centre_labelled_method="none")

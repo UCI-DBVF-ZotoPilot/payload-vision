@@ -24,3 +24,11 @@ class CameraModel:
         """Nx2 raw pixel points -> Nx2 undistorted pixel points (same K)."""
         p = np.asarray(pts, np.float64).reshape(-1, 1, 2)
         return cv2.undistortPoints(p, self.K, self.dist, P=self.K).reshape(-1, 2)
+
+    def distort_points(self, pts: np.ndarray) -> np.ndarray:
+        """Nx2 undistorted pixel points -> Nx2 raw pixel points (inverse of undistort_points)."""
+        p = np.asarray(pts, np.float64).reshape(-1, 2)
+        n = (p - self.K[:2, 2]) / np.diag(self.K)[:2]
+        obj = np.c_[n, np.ones(len(n))]
+        uv, _ = cv2.projectPoints(obj, np.zeros(3), np.zeros(3), self.K, self.dist)
+        return uv.reshape(-1, 2)

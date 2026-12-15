@@ -63,6 +63,8 @@ The unit tests read a few frames and the camera intrinsics produced by sim2real:
 | `centre_undistorted`, `ellipses_undistorted` | with `camera`: the group's contours refit in undistorted pixel coordinates (same K) |
 | `marker` | `"dbvf_concentric_rings_v1"`: which marker design produced it |
 | `roi` | the window searched, or `None` for the full frame |
+| `labels` | with `DetectorConfig(label_rings=True)` and `camera`: the physical edge of each ellipse (`payload_vision.marker.DBVF_RINGS_V1` names: `b1_in`, `b1_out`, `b2_in`, `b2_out`, `code_in`, `code_out`, `hole`, `floor_in`, `floor_out`; `None` = unlabelled), same order as `ellipses`. Otherwise `None` |
+| `centre_labelled`, `centre_plane_z`, `centre_labelled_method` | with labelling: the payload axis point in the plane `centre_plane_z` (0.405 m above the payload's bottom face), raw px. `"pair"`: band midlines (inner + outer edge of a white band, each moved to that plane by its own height); `"inner"`: inner band edges moved to the plane; `"none"`: equal to `centre` (no usable labels, camera-to-plane depth > `label_max_depth_m` = 3.57 m, i.e. above ~4 m, or > `label_max_shift_px` from `centre`, when the labels are dropped too). `centre` itself is unchanged |
 
 `None` means no concentric group at all.
 
@@ -80,7 +82,9 @@ it searches a square ROI of half-size 1.6 x a_max + the threshold window around 
 ROI is downscaled by `floor(a_max / 40 px)` (full resolution until the largest ring is 80 px, ~1.7 m),
 the crop trimmed to a multiple of the factor so the map back to frame pixels is exact. A ROI hit is accepted
 if it lies within 0.5 x a_max + 2 px of the last centre; on a miss the next call is full-frame.
-`last_mode` reports `"full"`, `"roi"` or `"none"`.
+`last_mode` reports `"full"`, `"roi"` or `"none"`. With `label_rings` (and a `camera`), the tracker passes
+the previous frame's ring-plane depth (from its labels: `depth_prior`) to `detect`, which rejects label
+hypotheses more than 15 % off it.
 
 ID decoding costs ~11 ms. It is not per-frame work: decode on acquisition and then every N frames, or
 vote across frames (see below).
@@ -92,8 +96,9 @@ vote across frames (see below).
   white bands (5.5-7.5 and 9.5-12.5 cm), the rim code band (13-14.8 cm), and at low altitude the hole
   and floor ring. The rings sit at different heights on the cone. The "largest consistent" ellipse
   (`reference_ellipse(det)`) is **not** a fixed ring either: measured at nadir it is ≈ 14.1 cm
-  (plan-radius equivalent) at 5-10 m, but 12.5 cm at 2 m and 9.7-13.3 cm at 3 m. Labelling the rings
-  by their size ratios is listed under next steps.
+  (plan-radius equivalent) at 5-10 m, but 12.5 cm at 2 m and 9.7-13.3 cm at 3 m. With `label_rings`,
+  `labels` names each ellipse's edge, and `payload_vision.rings.plane_depth` turns them into the
+  camera-to-ring-plane depth.
 - **Yaw:** the ID sectors carry a phase (the FFT angle at k, from the same unwrap). It is not exposed
   yet. It would come from `decode_id` with no extra image work.
 
@@ -148,9 +153,25 @@ plus fitting dominate), running it in a background thread while the ROI tracker 
 a downscale when the expected ring size allows.
 
 ## Next steps worth trying (with the evidence so far)
-1. **Ring labelling for range** (needed by the localisation work). Match the group's ellipse sizes to the
-   known edge radii and heights on the cone, using size ratios, which are scale-free. Evidence: the
-   reference ellipse drifts between physical rings with height (see above).
+1. **Ring labelling: done 2026-12-14, off by default** (`DetectorConfig(label_rings=True)` + a `camera`;
+   `payload_vision.rings`, `payload_vision.marker`). Each ellipse gets its physical edge from its size
+   (with a 1 px slack for blur), its edge polarity (sampled across the ellipse) and size order; the
+   tracker's previous-frame depth gates the hypotheses. `centre_labelled` averages each white band's
+   inner and outer edge (their biases cancel) after moving every edge to the 0.405 m plane along its own
+   parallax; with no band pair, the inner edges. Tracker on the four frame-following sequences
+   (median / p95 / max px, truth corrected for the renders' 0.3 % magnification, tracking_tests 1bc6db5):
+
+   | sequence | `centre` | `centre_labelled`, default (labels used below ~4 m) | `label_max_depth_m=100` |
+   |---|---|---|---|
+   | descent100_full | 0.127 / 0.514 / 0.601 | 0.075 / 0.511 / 0.601 | 0.054 / 0.253 / 0.553 |
+   | ... 3-4 / 2.5-3 / 1.9-2.5 m p95 | 0.122 / 0.333 / 0.559 | 0.061 / 0.053 / 0.102 | same |
+   | descent_A7 | 0.134 / 0.471 / 0.589 | 0.074 / 0.471 / 0.589 | 0.056 / 0.227 / 0.266 |
+   | hover_A7 (5 m) | 0.054 / 0.093 / 0.106 | unchanged | 0.040 / 0.067 / 0.084 |
+   | descent100_A7_0p5s (>= 4 m) | 0.467 / 0.590 / 0.608 | unchanged | 0.146 / 0.354 / 0.536 |
+
+   IDs unchanged (all correct); ROI cost +0.6 ms median (descent100_full 2.1 -> 2.7 ms). With no depth
+   limit every sequence and band improved; the 4 m default is the approved conservative setting.
+   Still open: above ~4 m only the inner edges are usually labelled (their +0.1 px bias stays).
 2. **Sub-pixel edges: done 2026-12-14** (`subpixel_edges`). The threshold contour sits where the blurred
    edge crosses local mean + 0.5 sd, which moves with the paint's brightness. Sun shading on the funnel
    cone shifted inner and outer band edges' centres in opposite directions by 0.2-0.4 px. The refit on

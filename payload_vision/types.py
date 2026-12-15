@@ -41,6 +41,16 @@ class Detection:
     # order as `ellipses`; None when no refit ran. decode_id unwraps on these: its no-code ceilings were
     # measured on them, and a refit can tip the reference-ellipse choice (2026-12-14, accuracy pass 2)
     ellipses_contour: tuple[Ellipse, ...] | None = None
+    # ring labelling (DetectorConfig.label_rings; None when off or without a CameraModel): the physical
+    # edge of each ellipse (payload_vision.marker names, same order as `ellipses`, None = unlabelled);
+    # the payload axis point in the plane centre_plane_z (m above the payload's bottom face), raw px, from
+    # the labelled edges; equal to `centre` when labelling cannot be used (centre_labelled_method "none":
+    # no usable label, beyond label_max_depth_m, or further than label_max_shift_px from `centre`, in which
+    # case the labels are all None)
+    labels: tuple[str | None, ...] | None = None
+    centre_labelled: tuple[float, float] | None = None
+    centre_plane_z: float | None = None
+    centre_labelled_method: str | None = None    # "pair", "inner" or "none"
 
     @property
     def decoder_ellipses(self) -> tuple[Ellipse, ...]:

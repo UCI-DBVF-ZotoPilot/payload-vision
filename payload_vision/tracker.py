@@ -11,6 +11,7 @@ import numpy as np
 
 from .camera import CameraModel
 from .config import DetectorConfig, TrackerConfig
+from . import rings
 from .detect import detect
 from .types import Detection
 
@@ -25,9 +26,10 @@ class Tracker:
         self.last: Detection | None = None
         self.lost = 0
         self.last_mode = "none"           # "roi", "full" or "none" for the most recent update()
+        self.depth_prior: float | None = None   # ring-plane depth from the last labelled detection (label_rings)
 
     def reset(self) -> None:
-        self.last, self.lost, self.last_mode = None, 0, "none"
+        self.last, self.lost, self.last_mode, self.depth_prior = None, 0, "none", None
 
     def roi_for(self, det: Detection) -> tuple[tuple[int, int, int, int], int]:
         a = det.largest.a
@@ -39,17 +41,28 @@ class Tracker:
     def update(self, frame: np.ndarray) -> Detection | None:
         if self.last is not None:
             roi, scale = self.roi_for(self.last)
-            d = detect(frame, self.det_cfg, roi=roi, downscale=scale, camera=self.camera)
+            d = detect(frame, self.det_cfg, roi=roi, downscale=scale, camera=self.camera, depth_prior_m=self.depth_prior)
             if d is not None and math.dist(d.centre, self.last.centre) <= self.cfg.max_jump_frac * self.last.largest.a + 2:
                 self.last, self.lost, self.last_mode = d, 0, "roi"
+                self._update_prior(d)
                 return d
             self.lost += 1
             if self.lost <= self.cfg.max_lost_frames:
                 self.last_mode = "none"
                 return None
-        d = detect(frame, self.det_cfg, camera=self.camera)
+        d = detect(frame, self.det_cfg, camera=self.camera, depth_prior_m=self.depth_prior)
         if d is None or not d.confident:          # acquire only on confident detections
-            self.last, self.lost, self.last_mode = None, 0, "none"
+            self.reset()
             return None
         self.last, self.lost, self.last_mode = d, 0, "full"
+        self._update_prior(d)
         return d
+
+    def _update_prior(self, d: Detection) -> None:
+        """Next frame's ring-plane depth prior: this frame's labelled depth (kept when none)."""
+        if d.labels is None or self.camera is None:
+            return
+        f = float(self.camera.K[0, 0] + self.camera.K[1, 1]) / 2
+        depth = rings.plane_depth(d.ellipses_undistorted, d.labels, f, self.det_cfg.ring_geometry)
+        if depth is not None:
+            self.depth_prior = depth

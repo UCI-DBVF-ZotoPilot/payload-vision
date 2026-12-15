@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .marker import DBVF_RINGS_V1, RingGeometry
+
 
 @dataclass(frozen=True)
 class DetectorConfig:
@@ -52,6 +54,23 @@ class DetectorConfig:
     subpixel_half_max_px: float = 2.0
     subpixel_min_rel: float = 0.3
     subpixel_min_points: int = 12
+    # Ring labelling (payload_vision.rings; 2026-12-14, off by default): label each ellipse with its
+    # physical edge (ring_geometry) and report Detection.labels, centre_labelled (band midlines, or inner
+    # edges, moved to the ring_geometry.z_ref_m plane) and centre_plane_z. Needs a CameraModel.
+    label_rings: bool = False
+    ring_geometry: RingGeometry = DBVF_RINGS_V1
+    label_size_tol: float = 0.05           # |log(a / predicted a)| accepted for a label ...
+    label_size_tol_px: float = 1.0         # ... + this / a (blur moves narrow bands' edges apart by ~1 px)
+    label_dup_tol: float = 0.015           # ellipses closer in size share a label (two contours of one edge)
+    label_prior_tol: float = 0.15          # |log(fitted / prior depth)| beyond which a hypothesis is rejected
+    label_polarity_offset_px: float = 1.5  # edge polarity: image sampled this far outside vs inside
+    label_polarity_samples: int = 48
+    # centre_labelled falls back to `centre` beyond this camera-to-ring-plane depth (3.57 m = 4 m camera
+    # height over the payload on grass) ...
+    label_max_depth_m: float = 3.57
+    # ... or when it lies further than this from `centre` (wrong labels moved it 1-2 px in the study); the
+    # labels are then discarded too, so the tracker's depth prior is not taken from them
+    label_max_shift_px: float = 0.75
 
 
 @dataclass(frozen=True)
