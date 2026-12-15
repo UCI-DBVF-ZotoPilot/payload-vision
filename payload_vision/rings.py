@@ -106,22 +106,29 @@ def label_edges(ells_u: tuple[Ellipse, ...], pol: list[int], f_px: float, geom: 
         return labs, res
 
     best = None
-    for h in edges:
-        if not _compatible(h.polarity, cp[0]):
-            continue
-        labs, _ = assign(f_px * h.r_m / ca[0] - zr + h.z_m)
-        if labs[0] is None:
-            continue
-        ds = [f_px * geom.edge(n).r_m / a - zr + geom.edge(n).z_m for n, a in zip(labs, ca) if n]
-        d_fit = float(np.median(ds))
-        if depth_prior_m is not None and abs(math.log(d_fit / depth_prior_m)) > cfg.label_prior_tol:
-            continue
-        labs, res = assign(d_fit)
-        if not res:
-            continue
-        score = (len(res), -math.sqrt(float(np.mean(np.square(res)))))
-        if best is None or score > best[0]:
-            best = (score, labs)
+    # depth hypotheses: the largest size taken as each compatible edge. If none survives, fall back to the
+    # next sizes as anchors (up to label_anchor_clusters; a spurious payload/shadow outline can be the largest
+    # ellipse of a group, f599 of the moderate flight-noise descent), but then only a hypothesis that labels
+    # >= 3 sizes counts (a wrong prior otherwise finds one-size aliases). 1 = the largest only (before 2026-12-15).
+    for j in range(min(len(ca), max(1, cfg.label_anchor_clusters))):
+        if j > 0 and best is not None:
+            break
+        for h in edges:
+            if not _compatible(h.polarity, cp[j]):
+                continue
+            labs, _ = assign(f_px * h.r_m / ca[j] - zr + h.z_m)
+            if labs[j] is None:
+                continue
+            ds = [f_px * geom.edge(n).r_m / a - zr + geom.edge(n).z_m for n, a in zip(labs, ca) if n]
+            d_fit = float(np.median(ds))
+            if depth_prior_m is not None and abs(math.log(d_fit / depth_prior_m)) > cfg.label_prior_tol:
+                continue
+            labs, res = assign(d_fit)
+            if not res or (j > 0 and len(res) < 3):
+                continue
+            score = (len(res), -math.sqrt(float(np.mean(np.square(res)))))
+            if best is None or score > best[0]:
+                best = (score, labs)
     out: list[str | None] = [None] * len(ells_u)
     if best is not None:
         for c, n in zip(clusters, best[1]):

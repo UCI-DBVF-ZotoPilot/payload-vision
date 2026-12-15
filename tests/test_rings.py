@@ -73,6 +73,19 @@ def test_two_sizes_without_prior_are_not_labelled():
     assert rings.label_edges(tuple(ells3), pol3, F, G, CFG) == names3
 
 
+def test_spurious_largest_ellipse_does_not_block_labels():
+    # validation_07 research pass 2: at f599 of the moderate flight-noise descent the ROI group's largest
+    # ellipse was a payload/shadow outline (1.45 x b2_out), every depth hypothesis was anchored on it and the
+    # prior rejected them all (no labels, 0.99 px). Hypotheses may anchor on any of the largest
+    # label_anchor_clusters sizes; the outline itself stays unlabelled.
+    ells, pol, names, _ = _nadir(1.5, edges=("b2_out", "b2_in", "b1_out", "b1_in"))
+    big = Ellipse(ells[0].cx, ells[0].cy, ells[0].a * 1.45, ells[0].a * 1.45, 0.0, 1, 1.0)
+    ells, pol, names = [big] + ells, [-1] + pol, [None] + names
+    assert rings.label_edges(tuple(ells), pol, F, G, CFG, depth_prior_m=1.5) == names
+    old = replace(CFG, label_anchor_clusters=1)                # 1: anchor on the largest only (before)
+    assert rings.label_edges(tuple(ells), pol, F, G, old, depth_prior_m=1.5) == [None] * len(ells)
+
+
 def test_labelled_centre_removes_parallax_and_edge_bias():
     ells, pol, names, truth = _nadir(2.5)
     c, method = rings.labelled_centre(tuple(ells), names, CAM0, G)

@@ -68,6 +68,10 @@ class DetectorConfig:
     # fit several alias depths (2026-12-15, tracking_tests validation_07 pass 1: f357-358 of the moderate
     # flight-noise descent were mislabelled from two sizes). 0 = label any group (before 2026-12-15).
     label_min_sizes_no_prior: int = 3
+    # depth hypotheses are anchored on each of this many largest sizes (2026-12-15, validation_07 pass 2: at
+    # f599 of the moderate descent a payload/shadow outline was the largest ellipse and blocked every
+    # hypothesis). 1 = the largest only (before 2026-12-15).
+    label_anchor_clusters: int = 3
     label_polarity_offset_px: float = 1.5  # edge polarity: image sampled this far outside vs inside
     label_polarity_samples: int = 48
     # centre_labelled falls back to `centre` beyond this camera-to-ring-plane depth. No limit by default
