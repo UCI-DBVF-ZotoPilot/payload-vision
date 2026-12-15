@@ -122,3 +122,46 @@ def test_downscaled_roi_independent_of_crop_size(scale):
     cx, cy = (int(v) for v in detect(img).centre)
     c = np.array([detect(img, roi=(cx - 140, cy - 140, w, w), downscale=scale).centre for w in (300, 301, 302, 304)])
     assert np.ptp(c, axis=0).max() < 0.05
+
+
+def _shaded_rings(cx=150.3, cy=149.6, ss=8, sigma=0.7):
+    """Two white bands (r 8-13, 18-27 px) on black whose white level varies with azimuth (sun shading
+    on the funnel cone), area-sampled at ss x ss and blurred: the exact edge circles are known."""
+    n = 300 * ss
+    y, x = (np.mgrid[0:n, 0:n] + 0.5) / ss - 0.5
+    r = np.hypot(x - cx, y - cy)
+    white = 170 + 60 * np.cos(np.arctan2(y - cy, x - cx) - np.radians(225))
+    img = np.full((n, n), 25.0)
+    for r0, r1 in ((8, 13), (18, 27)):
+        m = (r >= r0) & (r < r1)
+        img[m] = white[m]
+    img = cv2.GaussianBlur(cv2.resize(img, (300, 300), interpolation=cv2.INTER_AREA), (0, 0), sigma)
+    return np.clip(np.round(img), 0, 255).astype(np.uint8), np.array([cx, cy])
+
+
+def _edge_centre_offsets(det, c, radii=(8, 13, 18, 27)):
+    return [np.hypot(e.cx - c[0], e.cy - c[1]) for e in det.ellipses if min(abs(e.a - r) for r in radii) < 1.5]
+
+
+def test_subpixel_edges_remove_shading_bias():
+    # threshold contours of a shaded band shift its inner and outer edge centres in opposite directions
+    # (0.2-0.4 px on the descent renders, 2026-12-14); gradient-maximum refits are brightness-independent
+    from payload_vision import DetectorConfig
+    img, c = _shaded_rings()
+    off = _edge_centre_offsets(detect(img, DetectorConfig(subpixel_edges=False)), c)
+    on = _edge_centre_offsets(detect(img), c)
+    assert len(on) >= 4 and len(off) >= 4
+    assert max(off) > 0.1                     # the bias exists without the refit ...
+    assert max(on) < 0.06                     # ... and is gone with it
+
+
+@pytest.mark.parametrize("rel", ["payload_id_A7/h05.00_u+0.00_v+0.00", "payload_grass/h07.00_u+0.97_v+0.00"])
+def test_decoder_input_unchanged_by_subpixel_refit(rel):
+    # the no-code ceilings were measured on the threshold-contour fits; on this plain-ring pose the refit
+    # tipped the reference ellipse (a 17.6 -> 7.0 px) and raised the null margin 0.20 -> 1.95 (2026-12-14)
+    from payload_vision import DetectorConfig
+    img, _ = load(rel)
+    on, off = detect(img), detect(img, DetectorConfig(subpixel_edges=False))
+    assert on.ellipses_contour is not None and off.ellipses_contour is None
+    r_on, r_off = decode_id(img, on), decode_id(img, off)
+    assert r_on.scores == pytest.approx(r_off.scores, rel=1e-9) and r_on.k == r_off.k

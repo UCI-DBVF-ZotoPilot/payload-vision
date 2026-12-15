@@ -36,6 +36,22 @@ class DetectorConfig:
     # Reported edge strength is normalised by the frame's median gradient, estimated on a subsampled
     # grid (ranking is unaffected: it is one scale factor per frame).
     gradient_median_stride: int = 4
+    # Sub-pixel refit of the group's ellipses (2026-12-14, accuracy pass 2). The threshold contour sits
+    # where the blurred edge crosses local mean +/- sd_margin x sd, which moves with the paint's local
+    # brightness: sun shading on the funnel cone made the inner band edges' centres shift one way and the
+    # outer edges' the other (0.2-0.4 px). Each ellipse is refit on the gradient maximum along its
+    # normals (brightness-independent for a symmetric blur), sampled at subpixel_samples angles within
+    # +/- clip(subpixel_half_frac x b, subpixel_half_min_px, subpixel_half_max_px) px; samples whose peak
+    # is below subpixel_min_rel x the median peak (code-sector gaps) are dropped; with fewer than
+    # subpixel_min_points left, the threshold fit is kept.
+    subpixel_edges: bool = True
+    subpixel_samples: int = 96
+    subpixel_step_px: float = 0.25
+    subpixel_half_frac: float = 0.25
+    subpixel_half_min_px: float = 0.75
+    subpixel_half_max_px: float = 2.0
+    subpixel_min_rel: float = 0.3
+    subpixel_min_points: int = 12
 
 
 @dataclass(frozen=True)

@@ -56,7 +56,8 @@ The unit tests read a few frames and the camera intrinsics produced by sim2real:
 | field | meaning |
 |---|---|
 | `centre` | marker centre, raw (distorted) px: median of the group's ellipse centres (`centre_method="mean"` reproduces the research script) |
-| `ellipses` | the concentric group, largest first: `Ellipse(cx, cy, a, b, angle_deg, polarity, strength)`. `a`/`b` are semi-axes in px; `angle_deg` is the major axis (OpenCV convention); `polarity` +1 = bright blob boundary, -1 = dark |
+| `ellipses` | the concentric group, largest first: `Ellipse(cx, cy, a, b, angle_deg, polarity, strength)`. `a`/`b` are semi-axes in px; `angle_deg` is the major axis (OpenCV convention); `polarity` +1 = bright blob boundary, -1 = dark. Refit on sub-pixel gradient-maximum edge points (`DetectorConfig.subpixel_edges`, default on) |
+| `ellipses_contour` | the same group's threshold-contour fits before that refit (`None` with `subpixel_edges=False`). `decode_id` unwraps on these, because its no-code ceilings were measured on them |
 | `confident` | passed the confidence gate. **Use only confident detections**: `detect` always returns its best group when it finds one, including in payload-free grass, where that group is noise |
 | `strength`, `n_sizes` | total edge strength (contour gradient / frame median gradient) and the number of distinct ring sizes |
 | `centre_undistorted`, `ellipses_undistorted` | with `camera`: the group's contours refit in undistorted pixel coordinates (same K) |
@@ -150,9 +151,14 @@ a downscale when the expected ring size allows.
 1. **Ring labelling for range** (needed by the localisation work). Match the group's ellipse sizes to the
    known edge radii and heights on the cone, using size ratios, which are scale-free. Evidence: the
    reference ellipse drifts between physical rings with height (see above).
-2. **Sub-pixel edges.** Contours come from integer threshold boundaries. At 9-10 m the group has only 3
-   ellipses and the median error is ~1 px (≈1 cm). Refitting each ring on gradient-maximum points along
-   the contour normals should bring that to a few tenths of a pixel. Most valuable at altitude.
+2. **Sub-pixel edges: done 2026-12-14** (`subpixel_edges`). The threshold contour sits where the blurred
+   edge crosses local mean + 0.5 sd, which moves with the paint's brightness. Sun shading on the funnel
+   cone shifted inner and outer band edges' centres in opposite directions by 0.2-0.4 px. The refit on
+   gradient maxima along the ellipse normals removes most of it. On the 601-frame descent the centre
+   error went from median / p95 / max 0.245 / 0.429 / 0.561 to 0.151 / 0.255 / 0.342 px, for +0.4 ms
+   per ROI frame. Still open: outer band edges keep -0.2 to -0.5 px (band-profile coupling: a narrow
+   black strip next to bright grass), and the rings' heights on the cone cause parallax. Both need ring
+   labelling. See `../tracking_tests/frame_following/results/accuracy_pass_2/report.md`.
 3. **Temporal voting for the ID.** Per-frame IDs are already 100% on nominal frames. Summing margins
    over a few frames (or k-of-n acceptance) would recover the one rejected extreme (A7 10 m AE 220,
    margin 1.91) and adds protection against a single bad frame.

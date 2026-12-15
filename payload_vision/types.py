@@ -37,6 +37,14 @@ class Detection:
     ellipses_undistorted: tuple[Ellipse, ...] | None = None # group refit on undistorted contour points
     marker: str = MARKER_NAME
     roi: tuple[int, int, int, int] | None = None            # (x, y, w, h) searched; None = full frame
+    # the group's threshold-contour fits before the sub-pixel refit (DetectorConfig.subpixel_edges), same
+    # order as `ellipses`; None when no refit ran. decode_id unwraps on these: its no-code ceilings were
+    # measured on them, and a refit can tip the reference-ellipse choice (2026-12-14, accuracy pass 2)
+    ellipses_contour: tuple[Ellipse, ...] | None = None
+
+    @property
+    def decoder_ellipses(self) -> tuple[Ellipse, ...]:
+        return self.ellipses_contour if self.ellipses_contour is not None else self.ellipses
 
     @property
     def largest(self) -> Ellipse:

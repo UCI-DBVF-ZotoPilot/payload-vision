@@ -21,8 +21,9 @@ from .types import Detection, Ellipse, IdResult
 
 
 def reference_ellipse(det: Detection, cfg: DecoderConfig = DecoderConfig()) -> Ellipse:
-    """Largest group ellipse consistent with the median centre and axis ratio."""
-    G = det.ellipses
+    """Largest group ellipse consistent with the median centre and axis ratio (on the threshold-contour
+    fits the no-code ceilings were measured on: Detection.decoder_ellipses)."""
+    G = det.decoder_ellipses
     mcx = float(np.median([e.cx for e in G]))
     mcy = float(np.median([e.cy for e in G]))
     mq = float(np.median([e.axis_ratio for e in G]))
@@ -49,8 +50,8 @@ def decode_id(frame: np.ndarray, det: Detection, cfg: DecoderConfig = DecoderCon
     n_off = len(dxy)
     # unwrap start = group mean centre (as the research decoder; the grid search refines it), not det.centre,
     # which may be the median: starting from the median lowered the worst correct-ID margin 4.6 -> 2.9
-    cx0 = float(np.mean([e.cx for e in det.ellipses]))
-    cy0 = float(np.mean([e.cy for e in det.ellipses]))
+    cx0 = float(np.mean([e.cx for e in det.decoder_ellipses]))
+    cy0 = float(np.mean([e.cy for e in det.decoder_ellipses]))
     mx = (cx0 + dxy[:, 0, None, None] + ux[None]).astype(np.float32).reshape(n_off * nr, na)
     my = (cy0 + dxy[:, 1, None, None] + uy[None]).astype(np.float32).reshape(n_off * nr, na)
     P = cv2.remap(img, mx, my, cv2.INTER_LINEAR).reshape(n_off, nr, na)

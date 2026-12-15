@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import cv2
@@ -100,6 +101,83 @@ def best_group(cands: list[_Candidate], cfg: DetectorConfig = DetectorConfig()) 
     return [cands[j] for j in np.flatnonzero(member[best_i])]
 
 
+def _gradient_window(img: np.ndarray, cands: list[_Candidate], cfg: DetectorConfig):
+    """Sobel x/y over the bounding box of the candidates' ellipses (+ margin), and its origin."""
+    m = cfg.subpixel_half_max_px + 3
+    x0 = max(int(min(c.ellipse.cx - c.ellipse.a for c in cands) - m), 0)
+    y0 = max(int(min(c.ellipse.cy - c.ellipse.a for c in cands) - m), 0)
+    x1 = min(int(max(c.ellipse.cx + c.ellipse.a for c in cands) + m) + 1, img.shape[1])
+    y1 = min(int(max(c.ellipse.cy + c.ellipse.a for c in cands) + m) + 1, img.shape[0])
+    g = img[y0:max(y1, y0 + 3), x0:max(x1, x0 + 3)].astype(np.float32)
+    return cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1), x0, y0
+
+
+def refine_subpixel(img: np.ndarray, cands: list[_Candidate], cfg: DetectorConfig = DetectorConfig()) -> list[_Candidate]:
+    """Refit each candidate's ellipse on sub-pixel gradient-maximum points along its normals.
+
+    img: the processed (cropped, scaled) image the candidates were found in. All ellipses are sampled in
+    one remap. A candidate is returned unchanged when too few edge points are found, or when the refit
+    moved further than the search allows. Refined candidates hold the float edge points as their contour.
+    """
+    if not cands:
+        return cands
+    gx, gy, bx0, by0 = _gradient_window(img, cands, cfg)
+    E = np.array([(c.ellipse.cx - bx0, c.ellipse.cy - by0, c.ellipse.a, c.ellipse.b, np.radians(c.ellipse.angle_deg))
+                  for c in cands])
+    cx, cy, ea, eb, th = (E[:, j:j + 1] for j in range(5))                        # (n, 1) each
+    half = np.clip(cfg.subpixel_half_frac * eb, cfg.subpixel_half_min_px, cfg.subpixel_half_max_px)
+    t = np.linspace(0, 2 * np.pi, cfg.subpixel_samples, endpoint=False)[None]     # (1, T)
+    ca, sa = np.cos(th), np.sin(th)
+    lx, ly = ea * np.cos(t), eb * np.sin(t)
+    px, py = cx + ca * lx - sa * ly, cy + sa * lx + ca * ly                       # (n, T)
+    nlx, nly = np.cos(t) / ea, np.sin(t) / eb                                     # outward normal, ellipse frame
+    nx, ny = ca * nlx - sa * nly, sa * nlx + ca * nly
+    nn = np.hypot(nx, ny)
+    nx, ny = nx / nn, ny / nn
+    step = cfg.subpixel_step_px
+    s = np.arange(-cfg.subpixel_half_max_px, cfg.subpixel_half_max_px + 1e-9, step)  # (S,)
+    X = (px[..., None] + nx[..., None] * s).astype(np.float32)                     # (n, T, S)
+    Y = (py[..., None] + ny[..., None] * s).astype(np.float32)
+    n, T, S = X.shape
+    Xf, Yf = X.reshape(n * T, S), Y.reshape(n * T, S)
+    gn = (cv2.remap(gx, Xf, Yf, cv2.INTER_LINEAR).reshape(n, T, S) * nx[..., None]
+          + cv2.remap(gy, Xf, Yf, cv2.INTER_LINEAR).reshape(n, T, S) * ny[..., None])
+    inside = np.abs(s)[None, None] <= half[..., None] + 1e-9                      # (n, 1, S)
+    gn = np.where(inside, gn, 0.0)
+    sign = np.sign(np.median(gn.sum(2), axis=1))                                  # dark->bright outward = +
+    gn = gn * np.where(sign == 0, 1.0, sign)[:, None, None]
+    gn = np.where(inside, gn, -np.inf)
+    k = np.argmax(gn, axis=2)                                                     # (n, T)
+    peak = np.take_along_axis(gn, k[..., None], 2)[..., 0]
+    kin = np.ceil((cfg.subpixel_half_max_px - half) / step - 1e-6).astype(int)    # first index inside +/- half
+    ok = (k > kin) & (k < S - 1 - kin) & (peak > cfg.subpixel_min_rel * np.maximum(np.median(peak, axis=1, keepdims=True), 1e-6))
+    kc = np.clip(k, 1, S - 2)
+    g0 = np.take_along_axis(gn, (kc - 1)[..., None], 2)[..., 0]
+    g2 = np.take_along_axis(gn, (kc + 1)[..., None], 2)[..., 0]
+    den = g0 - 2 * peak + g2
+    with np.errstate(invalid="ignore", divide="ignore"):
+        off = np.where(np.abs(den) > 1e-9, 0.5 * (g0 - g2) / den, 0.0)
+    sk = s[kc] + np.clip(np.nan_to_num(off), -0.5, 0.5) * step
+    qx, qy = px + nx * sk + bx0, py + ny * sk + by0
+    out = []
+    for j, c in enumerate(cands):
+        e = c.ellipse
+        if ok[j].sum() < cfg.subpixel_min_points:
+            out.append(c)
+            continue
+        pts = np.c_[qx[j, ok[j]], qy[j, ok[j]]].astype(np.float32)
+        (fx, fy), (A, B), ang = cv2.fitEllipse(pts)
+        a, b = max(A, B) / 2, min(A, B) / 2
+        # every point moved at most `half` along its normal, so a true refit moves the centre and axes by
+        # less; more means the points latched onto other edges (e.g. a payload+shadow blob contour)
+        lim = float(half[j, 0]) + 0.5
+        if not np.isfinite([fx, fy, a, b]).all() or abs(a - e.a) > lim or abs(b - e.b) > lim or math.hypot(fx - e.cx, fy - e.cy) > lim:
+            out.append(c)
+            continue
+        out.append(_Candidate(Ellipse(fx, fy, a, b, ang if A >= B else ang + 90.0, e.polarity, e.strength), pts))
+    return out
+
+
 def _map_back(e: Ellipse, x0: float, y0: float, scale: int) -> Ellipse:
     """Processed-image ellipse -> full-frame coordinates (crop offset, integer INTER_AREA downscale)."""
     if scale == 1:
@@ -158,8 +236,13 @@ def detect(frame: np.ndarray, cfg: DetectorConfig = DetectorConfig(), *, roi: Ro
     strength = float(sum(c.ellipse.strength for c in grp))
     confident = strength >= cfg.confident_strength or (
         n_sizes >= cfg.confident_min_sizes and strength >= cfg.confident_strength_multi)
-    grp.sort(key=lambda c: -c.ellipse.a)
+    raw = grp
+    if cfg.subpixel_edges:
+        grp = refine_subpixel(img, grp, cfg)
+    order = sorted(range(len(grp)), key=lambda i: -grp[i].ellipse.a)
+    grp, raw = [grp[i] for i in order], [raw[i] for i in order]
     ells = tuple(_map_back(c.ellipse, x0, y0, downscale) for c in grp)
+    ells_contour = tuple(_map_back(c.ellipse, x0, y0, downscale) for c in raw) if cfg.subpixel_edges else None
     centre = _centre(ells, cfg.centre_method)
     cu = eu = None
     if camera is not None:
@@ -167,4 +250,5 @@ def detect(frame: np.ndarray, cfg: DetectorConfig = DetectorConfig(), *, roi: Ro
         cu = _centre(eu, cfg.centre_method)
     return Detection(centre=centre, ellipses=ells, strength=strength, n_sizes=n_sizes, confident=confident,
                      centre_undistorted=cu,
-                     ellipses_undistorted=eu, roi=None if roi is None else (x0, y0, *clip_roi(roi, frame.shape)[2:]))
+                     ellipses_undistorted=eu, roi=None if roi is None else (x0, y0, *clip_roi(roi, frame.shape)[2:]),
+                     ellipses_contour=ells_contour)
