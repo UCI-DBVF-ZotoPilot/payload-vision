@@ -45,7 +45,7 @@ class Detection:
     # edge of each ellipse (payload_vision.marker names, same order as `ellipses`, None = unlabelled);
     # the payload axis point in the plane centre_plane_z (m above the payload's bottom face), raw px, from
     # the labelled edges; equal to `centre` when labelling cannot be used (centre_labelled_method "none":
-    # no usable label, beyond label_max_depth_m, or further than label_max_shift_px from `centre`, in which
+    # no usable label, beyond label_max_depth_m (default: no limit), or further than label_max_shift_px from `centre`, in which
     # case the labels are all None)
     labels: tuple[str | None, ...] | None = None
     centre_labelled: tuple[float, float] | None = None

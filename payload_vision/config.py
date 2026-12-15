@@ -1,6 +1,7 @@
 """Tunable parameters. Defaults reproduce the research scripts (scene/evaluate_payload.py, decode_id2.py)."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from .marker import DBVF_RINGS_V1, RingGeometry
@@ -65,9 +66,11 @@ class DetectorConfig:
     label_prior_tol: float = 0.15          # |log(fitted / prior depth)| beyond which a hypothesis is rejected
     label_polarity_offset_px: float = 1.5  # edge polarity: image sampled this far outside vs inside
     label_polarity_samples: int = 48
-    # centre_labelled falls back to `centre` beyond this camera-to-ring-plane depth (3.57 m = 4 m camera
-    # height over the payload on grass) ...
-    label_max_depth_m: float = 3.57
+    # centre_labelled falls back to `centre` beyond this camera-to-ring-plane depth. No limit by default
+    # (user, 2026-12-14): the first default, 3.57 m (~4 m height), was set before the renders' 0.3 %
+    # magnification was found; against the corrected truth the labelled centre was better at every
+    # height (descent100_full p95 0.514 -> 0.253 px, tracking_tests labelling_result.md) ...
+    label_max_depth_m: float = math.inf
     # ... or when it lies further than this from `centre` (wrong labels moved it 1-2 px in the study); the
     # labels are then discarded too, so the tracker's depth prior is not taken from them
     label_max_shift_px: float = 0.75

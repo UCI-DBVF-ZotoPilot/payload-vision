@@ -64,7 +64,7 @@ The unit tests read a few frames and the camera intrinsics produced by sim2real:
 | `marker` | `"dbvf_concentric_rings_v1"`: which marker design produced it |
 | `roi` | the window searched, or `None` for the full frame |
 | `labels` | with `DetectorConfig(label_rings=True)` and `camera`: the physical edge of each ellipse (`payload_vision.marker.DBVF_RINGS_V1` names: `b1_in`, `b1_out`, `b2_in`, `b2_out`, `code_in`, `code_out`, `hole`, `floor_in`, `floor_out`; `None` = unlabelled), same order as `ellipses`. Otherwise `None` |
-| `centre_labelled`, `centre_plane_z`, `centre_labelled_method` | with labelling: the payload axis point in the plane `centre_plane_z` (0.405 m above the payload's bottom face), raw px. `"pair"`: band midlines (inner + outer edge of a white band, each moved to that plane by its own height); `"inner"`: inner band edges moved to the plane; `"none"`: equal to `centre` (no usable labels, camera-to-plane depth > `label_max_depth_m` = 3.57 m, i.e. above ~4 m, or > `label_max_shift_px` from `centre`, when the labels are dropped too). `centre` itself is unchanged |
+| `centre_labelled`, `centre_plane_z`, `centre_labelled_method` | with labelling: the payload axis point in the plane `centre_plane_z` (0.405 m above the payload's bottom face), raw px. `"pair"`: band midlines (inner + outer edge of a white band, each moved to that plane by its own height); `"inner"`: inner band edges moved to the plane; `"none"`: equal to `centre` (no usable labels, camera-to-plane depth > `label_max_depth_m` (no limit by default), or > `label_max_shift_px` = 0.75 px from `centre`, when the labels are dropped too). `centre` itself is unchanged |
 
 `None` means no concentric group at all.
 
@@ -161,16 +161,16 @@ a downscale when the expected ring size allows.
    parallax; with no band pair, the inner edges. Tracker on the four frame-following sequences
    (median / p95 / max px, truth corrected for the renders' 0.3 % magnification, tracking_tests 1bc6db5):
 
-   | sequence | `centre` | `centre_labelled`, default (labels used below ~4 m) | `label_max_depth_m=100` |
+   | sequence | `centre` | `centre_labelled` (default: every height) | with the old 4 m limit |
    |---|---|---|---|
-   | descent100_full | 0.127 / 0.514 / 0.601 | 0.075 / 0.511 / 0.601 | 0.054 / 0.253 / 0.553 |
-   | ... 3-4 / 2.5-3 / 1.9-2.5 m p95 | 0.122 / 0.333 / 0.559 | 0.061 / 0.053 / 0.102 | same |
-   | descent_A7 | 0.134 / 0.471 / 0.589 | 0.074 / 0.471 / 0.589 | 0.056 / 0.227 / 0.266 |
-   | hover_A7 (5 m) | 0.054 / 0.093 / 0.106 | unchanged | 0.040 / 0.067 / 0.084 |
-   | descent100_A7_0p5s (>= 4 m) | 0.467 / 0.590 / 0.608 | unchanged | 0.146 / 0.354 / 0.536 |
+   | descent100_full | 0.127 / 0.514 / 0.601 | 0.054 / 0.253 / 0.553 | 0.075 / 0.511 / 0.601 |
+   | ... 3-4 / 2.5-3 / 1.9-2.5 m p95 | 0.122 / 0.333 / 0.559 | 0.057 / 0.053 / 0.102 | 0.061 / 0.053 / 0.102 |
+   | descent_A7 | 0.134 / 0.471 / 0.589 | 0.056 / 0.227 / 0.266 | 0.074 / 0.471 / 0.589 |
+   | hover_A7 (5 m) | 0.054 / 0.093 / 0.106 | 0.040 / 0.067 / 0.084 | unchanged |
+   | descent100_A7_0p5s (>= 4 m) | 0.467 / 0.590 / 0.608 | 0.146 / 0.354 / 0.536 | unchanged |
 
-   IDs unchanged (all correct); ROI cost +0.6 ms median (descent100_full 2.1 -> 2.7 ms). With no depth
-   limit every sequence and band improved; the 4 m default is the approved conservative setting.
+   IDs unchanged (all correct); ROI cost +0.6 ms median (descent100_full 2.1 -> 2.7 ms). The 4 m limit
+   (`label_max_depth_m`) was lifted on 2026-12-14 (user): every sequence and band is better without it.
    Still open: above ~4 m only the inner edges are usually labelled (their +0.1 px bias stays).
 2. **Sub-pixel edges: done 2026-12-14** (`subpixel_edges`). The threshold contour sits where the blurred
    edge crosses local mean + 0.5 sd, which moves with the paint's brightness. Sun shading on the funnel

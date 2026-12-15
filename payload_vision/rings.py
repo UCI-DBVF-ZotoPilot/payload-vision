@@ -9,7 +9,7 @@ mixes both. With labels:
      axis (depth from its own size: D_e = f r / a);
   2. "pair": a band's inner and outer edge centres are averaged (the edge biases cancel); median over bands;
   3. "inner": with no band pair, the median of the corrected inner-edge centres;
-  4. otherwise, and beyond cfg.label_max_depth_m, `centre` is used.
+  4. otherwise (and beyond cfg.label_max_depth_m, unlimited by default), `centre` is used.
 
 Labelling (all in undistorted px): near-equal ellipses (the two threshold contours of one edge after the
 sub-pixel refit) are merged; each cluster gets its polarity, sampled across the ellipse; for every

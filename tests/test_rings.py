@@ -132,3 +132,18 @@ def test_beyond_max_depth_falls_back_to_centre():
     img, cam = _frame("payload_id_A7/h03.00_u+0.50_v+0.00")
     d = detect(img, replace(CFG, label_max_depth_m=2.0), camera=cam)
     assert d.centre_labelled == d.centre and d.centre_labelled_method == "none"
+
+
+def test_labelled_centre_used_at_every_height():
+    # the 4 m limit was lifted (2026-12-14): above it, too, the labelled centre beat `centre` on every
+    # sequence (descent100_full p95 0.514 -> 0.253 px); 5 m nadir: b1 is paired
+    img, cam = _frame("payload_id_A7/h05.00_u+0.00_v+0.00")
+    d = detect(img, CFG, camera=cam)
+    assert d.centre_labelled_method == "pair" and d.centre_labelled != d.centre
+
+
+def test_unlabelled_group_falls_back_to_centre():
+    # 7 m, payload at the image edge: no label survives, so centre_labelled is `centre`
+    img, cam = _frame("payload_grass/h07.00_u+0.97_v+0.00")
+    d = detect(img, CFG, camera=cam)
+    assert d.centre_labelled_method == "none" and d.centre_labelled == d.centre
