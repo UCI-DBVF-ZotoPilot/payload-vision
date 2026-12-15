@@ -85,7 +85,8 @@ the crop trimmed to a multiple of the factor so the map back to frame pixels is 
 if it lies within 0.5 x a_max + 2 px of the last centre; on a miss the next call is full-frame.
 `last_mode` reports `"full"`, `"roi"` or `"none"`. With `label_rings` (and a `camera`), the tracker passes
 the previous frame's ring-plane depth (from its labels: `depth_prior`) to `detect`, which rejects label
-hypotheses more than 15 % off it. `Tracker.update(frame, gravity_cam=...)` passes the attitude on.
+hypotheses more than 15 % off it. `Tracker.update(frame, gravity_cam=...)` passes the attitude on; with one,
+a frame that labels nothing also drops the prior (without one the prior is kept, as before).
 
 ID decoding costs ~11 ms. It is not per-frame work: decode on acquisition and then every N frames, or
 vote across frames (see below).
@@ -190,7 +191,8 @@ a downscale when the expected ring size allows.
    | four nadir sequences | see above | see above | same to 1e-4 px |
 
    IDs unchanged (490 accepted, 0 wrong). Cost +0.3-0.4 ms median. Without `gravity_cam` every output is
-   unchanged.
+   unchanged. Below 4 m the no-attitude run labelled nothing: a two-size mislabel while the ring re-entered
+   the image set a wrong depth prior that was never dropped; with an attitude the tracker drops it.
 2. **Sub-pixel edges: done 2026-12-14** (`subpixel_edges`). The threshold contour sits where the blurred
    edge crosses local mean + 0.5 sd, which moves with the paint's brightness. Sun shading on the funnel
    cone shifted inner and outer band edges' centres in opposite directions by 0.2-0.4 px. The refit on

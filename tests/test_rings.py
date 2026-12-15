@@ -244,3 +244,17 @@ def test_tilted_render_frame():
     n = detect(img, CFG, camera=cam)
     assert n.labels == d.labels and math.dist(n.centre_labelled, truth) > 0.5
     assert n.centre == d.centre and n.ellipses == d.ellipses
+
+
+def test_tracker_with_attitude_drops_a_prior_that_labels_nothing():
+    img, cam = _frame("payload_id_A7/h03.00_u+0.50_v+0.00")
+    old = Tracker(CFG, camera=cam)
+    old.depth_prior = 10.0                                       # wrong (true 2.6 m)
+    old.update(img)
+    assert set(old.last.labels) == {None} and old.depth_prior == 10.0     # no attitude: kept, as before
+    trk = Tracker(CFG, camera=cam)
+    trk.depth_prior = 10.0
+    d1 = trk.update(img, gravity_cam=(0, 0, 1))
+    assert set(d1.labels) == {None} and trk.depth_prior is None
+    d2 = trk.update(img, gravity_cam=(0, 0, 1))
+    assert d2.centre_labelled_method == "pair" and trk.depth_prior == pytest.approx(3.0 - G.z_ref_m, rel=0.03)

@@ -63,10 +63,14 @@ class Tracker:
         return d
 
     def _update_prior(self, d: Detection, gravity_cam=None) -> None:
-        """Next frame's ring-plane depth prior: this frame's labelled depth (kept when none)."""
+        """Next frame's ring-plane depth prior: this frame's labelled depth. With no label: kept, or, when
+        an attitude is given, dropped, so the next frame labels without one (a wrong prior, e.g. from two
+        ring sizes mislabelled while the ring re-enters the image, otherwise rejects every later frame)."""
         if d.labels is None or self.camera is None:
             return
         f = float(self.camera.K[0, 0] + self.camera.K[1, 1]) / 2
         depth = rings.plane_depth(d.ellipses_undistorted, d.labels, f, self.det_cfg.ring_geometry)
         if depth is not None:
             self.depth_prior = depth
+        elif gravity_cam is not None:
+            self.depth_prior = None
