@@ -5,7 +5,7 @@ painted bands sit on the funnel cone (~24 deg), so each edge has its own height:
 ellipse centre lies on the image of the payload axis at that height (up to 2 px apart). Radii are the
 paint plan radii (sim2real renders: "0.055:0.075,0.095:0.125,0.130:0.148@kN", floor "0.010:0.025");
 heights are the top surface of payload_funnel_part2.ply at those radii (measured 2026-12-14, +/- 1 mm).
-On the renders, with the twin's 0.3 % optics magnification removed (sim2real 62205bc), the band edges'
+On the renders, with the twin's 0.3 % optics magnification removed (sim2real ab9e40d), the band edges'
 fitted heights agree with these to 0.6 mm (tracking_tests accuracy_pass_2, fit_edge_heights.py).
 """
 from __future__ import annotations

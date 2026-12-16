@@ -257,7 +257,7 @@ def test_gravity_must_be_a_direction():
 
 def _pose_truth(pose, cam):
     """Ring centre (raw px) from tracking_tests' pose.json: PBRT LookAt (x right, y down, z forward), the
-    axis point ring_z_m + lift_m above the soil; renders since sim2real 62205bc are unmagnified."""
+    axis point ring_z_m + lift_m above the soil; renders since sim2real ab9e40d are unmagnified."""
     frm, to, up = (np.asarray(pose[k], float) for k in ("camera_from_m", "camera_to_m", "camera_up"))
     z = (to - frm) / np.linalg.norm(to - frm)
     y = -(up - up @ z * z)
@@ -269,7 +269,7 @@ def _pose_truth(pose, cam):
 
 
 def test_tilted_render_frame():
-    # flight-noise moderate descent, f0600: 1.95 m, 9 deg roll / -13 deg pitch (tracking_tests b10c455)
+    # flight-noise moderate descent, f0600: 1.95 m, 9 deg roll / -13 deg pitch (tracking_tests 95dc910)
     d0 = tilted_renders_dir()
     p = d0 / "f0600" if d0 else None
     if not (p and (p / "3_mjpeg.png").is_file() and intrinsics_file() and intrinsics_file().is_file()):

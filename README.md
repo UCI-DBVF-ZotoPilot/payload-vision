@@ -161,7 +161,7 @@ a downscale when the expected ring size allows.
    tracker's previous-frame depth gates the hypotheses. `centre_labelled` averages each white band's
    inner and outer edge (their biases cancel) after moving every edge to the 0.405 m plane along its own
    parallax; with no band pair, the inner edges. Tracker on the four frame-following sequences
-   (median / p95 / max px, truth corrected for the renders' 0.3 % magnification, tracking_tests 1bc6db5):
+   (median / p95 / max px, truth corrected for the renders' 0.3 % magnification, tracking_tests 0275a8d):
 
    | sequence | `centre` | `centre_labelled` (default: every height) | with the old 4 m limit |
    |---|---|---|---|
