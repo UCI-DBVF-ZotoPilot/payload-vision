@@ -165,3 +165,27 @@ def test_decoder_input_unchanged_by_subpixel_refit(rel):
     assert on.ellipses_contour is not None and off.ellipses_contour is None
     r_on, r_off = decode_id(img, on), decode_id(img, off)
     assert r_on.scores == pytest.approx(r_off.scores, rel=1e-9) and r_on.k == r_off.k
+
+
+def _half_shadowed_rings(cx=160.3, cy=120.7, ss=8, seed=0):
+    """Concentric bands whose far 160 deg fall to one dark level, as the funnel cone's shaded side does at
+    low sun: in the threshold image the bands become crescents merged with the shadow."""
+    big = np.full((240 * ss, 320 * ss), 110, np.float32)
+    for r, v in [(40, 220), (32, 50), (26, 220), (20, 50), (14, 220), (8, 50)]:
+        cv2.circle(big, (int(cx * ss), int(cy * ss)), r * ss, v, -1, cv2.LINE_AA)
+    yy, xx = np.mgrid[:240 * ss, :320 * ss]
+    ang = np.degrees(np.arctan2(yy - cy * ss, xx - cx * ss))
+    big[(np.abs(ang) > 100) & (np.hypot(yy - cy * ss, xx - cx * ss) < 41 * ss)] = 45
+    img = cv2.GaussianBlur(cv2.resize(big, (320, 240), interpolation=cv2.INTER_AREA), (0, 0), 0.8)
+    img = img + np.random.default_rng(seed).normal(0, 3, img.shape)
+    return np.clip(img, 0, 255).astype(np.uint8), (cx, cy)
+
+
+def test_partial_arcs_find_half_shadowed_rings():
+    from dataclasses import replace
+    from payload_vision import DetectorConfig
+    img, c = _half_shadowed_rings()
+    assert detect(img) is None                      # default: no closed ellipses survive
+    det = detect(img, replace(DetectorConfig(), partial_arcs=True))
+    assert det is not None and det.confident and det.n_sizes >= 3
+    assert np.hypot(*(np.array(det.centre) - c)) < 1.5

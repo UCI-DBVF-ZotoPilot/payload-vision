@@ -14,7 +14,7 @@ class Ellipse:
     a: float                    # semi-major axis, px
     b: float                    # semi-minor axis, px
     angle_deg: float            # major-axis angle from +x towards +y (OpenCV convention)
-    polarity: int               # +1: brighter-than-surroundings blob boundary, -1: darker
+    polarity: int               # +1: brighter-than-surroundings blob boundary, -1: darker; 0: partial-arc edge fit (DetectorConfig.partial_arcs)
     strength: float             # mean Sobel magnitude on the contour / frame median gradient
 
     @property

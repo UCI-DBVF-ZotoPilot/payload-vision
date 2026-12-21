@@ -24,6 +24,25 @@ class DetectorConfig:
     group_tol_abs_px: float = 2.0
     group_tol_rel: float = 0.15
     min_distinct_sizes: int = 2            # a group needs >= this many ring sizes (rounded semi-major, px)
+    # Partial arcs (2026-12-21, off by default): at low sun the funnel cone's shaded facets merge the white
+    # bands with the rim and the dark bands with shadows in the threshold image, so the bands' blobs are
+    # crescents and fail the gates above, while their edges are still edges. With partial_arcs, Canny edge
+    # chains (thresholds arc_canny_lo / hi x the frame's median gradient) are added as candidates: each
+    # chain is cut at its sharp corners (turning > arc_corner_deg over a window of 1 / arc_corner_win of the
+    # chain) and each piece with >= arc_min_points points is fitted on its own; a piece is kept when the fit
+    # is in the size / axis-ratio range, its points span >= arc_min_span_deg around the ellipse, and their
+    # median distance to it is <= arc_max_resid_px + arc_max_resid_rel x a.
+    partial_arcs: bool = False
+    arc_canny_lo: float = 2.0
+    arc_canny_hi: float = 4.0
+    arc_corner_deg: float = 70.0
+    arc_corner_win: int = 24
+    arc_min_points: int = 12
+    arc_min_span_deg: float = 140.0
+    arc_max_resid_px: float = 0.5
+    arc_max_resid_rel: float = 0.02
+    arc_dup_tol_px: float = 1.5            # an arc within this + arc_dup_tol_rel x a (centre and size) of a
+    arc_dup_tol_rel: float = 0.1           # candidate already found is dropped
     # Centre = "median" or "mean" of the group's ellipse centres. The research script used the mean; the
     # median is robust to the floor ring / outer rim parallax off nadir (max error 2.0 vs 3.2 px over the
     # ID + null sets, see README).

@@ -74,7 +74,86 @@ def find_ellipses(img: np.ndarray, cfg: DetectorConfig = DetectorConfig()) -> li
             pts = c[:, 0, :]
             strength = float(grad[pts[:, 1], pts[:, 0]].mean() / gscale)
             out.append(_Candidate(Ellipse(cx, cy, a, b, ang if A >= B else ang + 90.0, pol, strength), pts))
+    if cfg.partial_arcs:
+        # an edge chain beside a threshold contour of the same ring (or another chain) is a duplicate: it
+        # would count one ring as two sizes (and a grass blob as a two-size group)
+        for c in sorted(_edge_arcs(img, grad, gscale, cfg), key=lambda c: -c.ellipse.strength):
+            e = c.ellipse
+            tol = cfg.arc_dup_tol_px + cfg.arc_dup_tol_rel * e.a
+            if not any(abs(o.ellipse.a - e.a) < tol and math.hypot(o.ellipse.cx - e.cx, o.ellipse.cy - e.cy) < tol for o in out):
+                out.append(c)
     return out
+
+
+def _edge_arcs(img: np.ndarray, grad: np.ndarray, gscale: float, cfg: DetectorConfig) -> list[_Candidate]:
+    """Ellipses fitted to Canny edge chains and their pieces (partial_arcs). Edges stay where the threshold
+    merges a half-shadowed band with its neighbours: a ring edge is still an edge on its lit side."""
+    lo = cfg.arc_canny_lo * gscale
+    edges = cv2.Canny(cv2.GaussianBlur(img, (3, 3), 0), lo, cfg.arc_canny_hi * gscale, L2gradient=True)
+    contours, hier = cv2.findContours(edges, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    out: list[_Candidate] = []
+    if hier is None:
+        return out
+    for c, h in zip(contours, hier[0]):
+        if h[3] != -1 or len(c) < cfg.arc_min_points:   # a closed 1 px chain also has a hole contour: skip it
+            continue
+        _, _, w, hh = cv2.boundingRect(c)
+        if max(w, hh) < cfg.min_semi_major_px or min(w, hh) > 2 * cfg.max_semi_major_px + 2:
+            continue
+        for seg in _arc_pieces(c[:, 0, :], cfg):
+            e = _fit_arc(seg, cfg)
+            if e is not None:
+                strength = float(grad[seg[:, 1], seg[:, 0]].mean() / gscale)
+                out.append(_Candidate(Ellipse(*e, 0, strength), seg))
+    return out
+
+
+def _arc_pieces(pts: np.ndarray, cfg: DetectorConfig) -> list[np.ndarray]:
+    """A closed contour cut at its sharp corners (the tips of a crescent, a shadow edge's ends)."""
+    n = len(pts)
+    k = max(2, n // cfg.arc_corner_win)
+    p = pts.astype(np.float64)
+    v1 = p - np.roll(p, k, 0)
+    v2 = np.roll(p, -k, 0) - p
+    turn = np.degrees(np.abs(np.angle((v2[:, 0] + 1j * v2[:, 1]) * np.conj(v1[:, 0] + 1j * v1[:, 1]))))
+    corner = turn > cfg.arc_corner_deg
+    if not corner.any():
+        return [pts] if n >= cfg.arc_min_points else []
+    # cut in the middle of each run of corner points; rotate so the contour starts at a cut
+    idx = np.flatnonzero(corner)
+    runs = np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1)
+    if len(runs) > 1 and runs[0][0] == 0 and runs[-1][-1] == n - 1:
+        runs = [np.r_[runs[-1], runs[0] + n]] + runs[1:-1]
+    cuts = sorted({int(r[len(r) // 2]) % n for r in runs})
+    pieces = []
+    for i, c0 in enumerate(cuts):
+        c1 = cuts[(i + 1) % len(cuts)] + (n if i + 1 == len(cuts) else 0)
+        seg = np.take(pts, np.arange(c0 + k, c1 - k + 1), axis=0, mode="wrap")
+        if len(seg) >= cfg.arc_min_points:
+            pieces.append(seg)
+    return pieces
+
+
+def _fit_arc(seg: np.ndarray, cfg: DetectorConfig):
+    """(cx, cy, a, b, angle) of an ellipse fitted to an open arc, or None when the arc fails the gates."""
+    (cx, cy), (A, B), ang = cv2.fitEllipse(seg.astype(np.float32))
+    a, b = max(A, B) / 2, min(A, B) / 2
+    if not np.isfinite([cx, cy, a, b]).all() or b <= 0:
+        return None
+    if not (cfg.min_semi_major_px <= a <= cfg.max_semi_major_px) or b / a < cfg.min_axis_ratio:
+        return None
+    th = np.radians(ang if A >= B else ang + 90.0)
+    d = seg.astype(np.float64) - (cx, cy)
+    x = d[:, 0] * np.cos(th) + d[:, 1] * np.sin(th)
+    y = -d[:, 0] * np.sin(th) + d[:, 1] * np.cos(th)
+    r = np.hypot(x / a, y / b)
+    if np.median(np.abs(r - 1)) * b > cfg.arc_max_resid_px + cfg.arc_max_resid_rel * a:
+        return None
+    t = np.arctan2(y / b, x / a)
+    bins = np.unique(np.floor((t + np.pi) / (2 * np.pi) * 36).astype(int) % 36)
+    if len(bins) * 10 < cfg.arc_min_span_deg:
+        return None
+    return cx, cy, a, b, float(np.degrees(th))
 
 
 def best_group(cands: list[_Candidate], cfg: DetectorConfig = DetectorConfig()) -> list[_Candidate] | None:
