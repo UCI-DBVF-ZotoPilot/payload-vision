@@ -87,6 +87,12 @@ def decode_id(frame: np.ndarray, det: Detection, cfg: DecoderConfig = DecoderCon
     score = float(sc[j])
     margin = score / cfg.null_ceiling.get(best_k, 1.0)
     accepted = margin >= cfg.accept_margin
+    # partial-arc fits (DetectorConfig.partial_arcs, polarity 0): the no-code ceilings were measured on
+    # threshold-contour fits, so no ID from a group of arcs only, nor from an arc reference ellipse in a
+    # two-size group (2026-12-21 time-of-day renders: 4 wrong IDs of 20 from arc-only groups, margins 2.2-3.5;
+    # 1 from a two-size group with an arc reference, margin 2.35; arc references in >= 3-size groups: 0 of 73)
+    if any(e.polarity == 0 for e in det.decoder_ellipses):
+        accepted = accepted and any(e.polarity != 0 for e in det.decoder_ellipses) and (ref.polarity != 0 or det.n_sizes >= 3)
     return IdResult(k=best_k if accepted else None, best_k=best_k, score=score, margin=margin, accepted=accepted,
                     scores={int(k): float(v) for k, v in zip(ks, sc)}, band_rho=float(rho[i0 + w // 2]),
                     centre=(float(cx0 + dxy[oi, 0]), float(cy0 + dxy[oi, 1])))
